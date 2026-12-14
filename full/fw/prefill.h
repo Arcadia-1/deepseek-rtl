@@ -1,9 +1,6 @@
-// The projection DMA owns ordinary work RAM from the doorbell through
-// final write response. IO[40] reads the capacity and writes count - 1.
 typedef enum { QA, QB, KV, OA, OB } Projection;
 static void project_tile(Tensor w,Projection op,int n,int rows,int k,int group){
-    point(0,w.w);point(1,w.s);
-    IO[6]=k;IO[7]=rows|(FP8<<24);
+    projection_shape(w,rows,k);
     for(int t=0;t<n;t++){
         TokenContext *c=&context[t];
         float *src,*dst;
@@ -14,15 +11,9 @@ static void project_tile(Tensor w,Projection op,int n,int rows,int k,int group){
             case OA:src=c->heads+group*k;dst=c->reduced+group*rows;break;
             default:src=c->reduced;dst=c->output;break;
         }
-        IO[32+t]=(u32)(uintptr_t)src;
-        IO[36+t]=(u32)(uintptr_t)dst;
+        projection_slot(t,src,dst);
     }
-    // Compiler barriers complement the SoC's posted-store fence and
-    // per-line invalidation. No CPU access retires during the transfer.
-    __asm__ volatile("" ::: "memory");
-    IO[40]=n-1;
-    if(IO[15]&32)stop(0x120);
-    __asm__ volatile("" ::: "memory");
+    projection_run(n);
 }
 
 static int step_tile(int first,int n,int need_logits){
@@ -64,7 +55,6 @@ static int step_tile(int first,int n,int need_logits){
             Tensor group={l->oa.w+g*O*width,l->oa.s+g*(O/32)*(width/32)};
             project_tile(group,OA,n,O,width,g);
         }
-        for(int t=0;t<n;t++)quant8(context[t].reduced,G*O);
         project_tile(l->ob,OB,n,H,G*O,0);
         for(int t=0;t<n;t++){
             bind_token(t);

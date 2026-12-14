@@ -256,7 +256,7 @@ static void moe(const Layer*l,const float*x,float*y){
 // Every context owns its scores, candidate mask and retrieved vectors until
 // the next index-source layer. The causal ring and compression pairs stay
 // sequence-local and are updated in increasing position order.
-enum { Tile = 4 };
+#include "projection.h"
 typedef struct {
     float streams[4*H], input[H], output[H], query[N*D], rank[Q], heads[N*D], reduced[G*O];
     float local_kv[D], before[4], after[4], mixing[4][4], index_weight[IH];
@@ -347,8 +347,12 @@ static void engram(const Layer*l,int which,int pos){
             }
         }
     }
+#ifdef DS_PREFILL
+    projection_one(l->ew,eg_in,eg_out,5*H,24*EG);
+#else
     quant8(eg_in,24*EG);
     linear(l->ew,eg_in,eg_out,5*H,24*EG,FP8,1);
+#endif
     for(int i=0;i<4;i++){
         float *v=residual+i*H,*key=eg_out+i*H;
         float a=0;
@@ -402,15 +406,29 @@ static void prepare_attention(const Layer*l,int layer,int pos){
     int index_source=updates_index(layer);
     if(index_source && count>KEEP)linear(l->iw,x,iw,IH,H,BF16,1);
     if(layer==2||layer==8||layer==14||layer==20)compress(l,pos,src);
+#ifndef DS_PREFILL
     PHASE(4);quant8(x,H);
+#endif
 }
 static void prepare_query(const Layer*l,int layer,int pos){
     int src=source_id(layer),count=compressed_count(src,pos);
     int index_source=updates_index(layer);
     PHASE(2);norm(qr,Q,l->qn);
+#ifndef DS_PREFILL
     PHASE(4);quant8(qr,Q);
+#endif
     PHASE(3);
-    if(index_source)select_slots(l,layer,src,pos,count);
+    if(index_source){
+#ifdef DS_LONG_WINDOW
+        // Diagnostic images expose the actual querying position inside
+        // the tile. Fence each interval so external reads are attributable.
+        IO[3]=0x80000000u|((u32)pos<<8)|layer;
+#endif
+        select_slots(l,layer,src,pos,count);
+#ifdef DS_LONG_WINDOW
+        IO[3]=0x40000000u|((u32)pos<<8)|layer;
+#endif
+    }
 }
 static void attention_heads(const Layer*l,int layer,int pos,float*w){
     int src=source_id(layer),count=compressed_count(src,pos);
@@ -445,7 +463,9 @@ static void attention_heads(const Layer*l,int layer,int pos,float*w){
         for(int j=0;j<D;j++)res[j]=normalize_bf(res[j],sum,inv_sum);
         rotate(res,D,pos,src>=0,1);
     }
+#ifndef DS_PREFILL
     PHASE(4);quant8(o,N*D);
+#endif
 }
 #ifndef DS_PREFILL
 static void attention(const Layer*l,int layer,int pos){
@@ -513,7 +533,34 @@ __attribute__((section(".start"),noreturn)) void _start(void){
     for(int i=0;i<plen;i++){
         seq[i]=INFO[i+3];if(seq[i]>=V)stop(2);
     }
-#ifdef PROBE
+#if defined(PROJECTION_PROBE)
+    // Slot zero uses the original BOS embedding. Rotate the other three
+    // inputs to exercise slot identity with the same pinned weight range.
+    const Layer*l=MODEL->layer;
+    if(IO[ProjectionLaunch]!=Tile)stop(0x122);
+    for(int t=0;t<Tile;t++){
+        float *src=context[t].input;
+        for(int j=0;j<H;j++)src[j]=bload(MODEL->embedding.w,(j+137*t)%H);
+        norm(src,H,l->norm[0]);
+    }
+    __asm__ volatile("" ::: "memory");
+    IO[3]=1;
+    __asm__ volatile("" ::: "memory");
+#if PROJECTION_PROBE == 1
+    for(int t=0;t<Tile;t++){
+        quant8(context[t].input,H);
+        linear(l->qa,context[t].input,context[t].rank,Q,H,FP8,1);
+    }
+#else
+    project_tile(l->qa,QA,Tile,Q,H,0);
+#endif
+    __asm__ volatile("" ::: "memory");
+    IO[3]=2;
+    __asm__ volatile("" ::: "memory");
+    for(int t=0;t<Tile;t++)
+        for(int j=0;j<Q;j++)IO[1]=bits(context[t].rank[j]);
+    stop(0);
+#elif defined(PROBE)
     // Diagnostic firmware: export raw FP32 projection words, NOT token IDs.
     const Layer*l=MODEL->layer;
     for(int j=0;j<H;j++)x[j]=bload(MODEL->embedding.w,j);
@@ -533,7 +580,7 @@ __attribute__((section(".start"),noreturn)) void _start(void){
     stop(0);
 #endif
 #ifdef DS_PREFILL
-    if(IO[40]!=Tile)stop(0x122);
+    if(IO[ProjectionLaunch]!=Tile)stop(0x122);
 #endif
     for(int pos=0;pos<plen+gen-1;){
 #ifdef DS_PREFILL

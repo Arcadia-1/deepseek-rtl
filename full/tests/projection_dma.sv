@@ -44,9 +44,13 @@ module projection_test;
             t = a[19:16]-1;
             j = (a-source(t))/4;
             // Poison the unused word of an unaligned first or last pair.
-            if (j<0 || j>=width_k || (inject && t==1 && j==0)) sample=32'h7fc00000;
+            if (j<0 || j>=width_k) sample=32'h7fc0ffff;
+            else if (inject==1 && t==1 && j==0) sample=32'h7fc00000;
+            else if (inject==2 && t==1 && j==31) sample=32'h40000001;
             else if (j==0 && width_k==32)
                 sample=(t%2==0 ? 32'h3f900000 : 32'h3fb00000)+(t<<23);
+            // Exactly halfway between two E4M3 values, even rounds down.
+            else if (j==1) sample=32'h3f880000+(t<<23);
             else sample=32'h3f800000+(t<<23);
         end
     endfunction
@@ -72,7 +76,9 @@ module projection_test;
     logic [3:0] held_mask;
     always @(posedge clk) begin
         cycle<=cycle+1;
-        if (!rst_n) begin
+        // The responder and address scoreboard are relative to one
+        // command. Keep the DUT live across changes in K and slot count.
+        if (!rst_n || launch) begin
             written=0; reads=0; payload<=0; scale_reads=0; held=0;
         end else begin
             if (held && (!ram_valid || ram_addr!==held_addr || ram_strb!==held_mask ||
@@ -125,14 +131,12 @@ module projection_test;
         end
     endtask
     task automatic run_case(input integer n, input integer k, input integer rows);
-        integer r,w,p,s;
         begin
-            r=reads; w=written; p=payload; s=scale_reads;
             issue(n,k,rows,0);
             while (busy && !fault) @(negedge clk);
-            if (fault || master_busy || ram_valid || written-w!=n*rows ||
-                reads-r!=n*k/2+n/2 || payload-p!=rows*k/32 ||
-                scale_reads-s!=((rows+31)/32)*(k%256==0 ? k/256 : k/32))
+            if (fault || master_busy || ram_valid || written!=n*rows ||
+                reads!=n*k/2+n/2 || payload!=rows*k/32 ||
+                scale_reads!=((rows+31)/32)*(k%256==0 ? k/256 : k/32))
                 $fatal(1,"counts or fault n=%d K=%d",n,k);
         end
     endtask
@@ -151,9 +155,12 @@ module projection_test;
                 $fatal(1,"invalid descriptor %d",bad);
         end
         reset(); issue(4,256,3,0); repeat(60) @(negedge clk);
-        reset(); inject=1; issue(2,32,1,0);
-        while (!fault) @(negedge clk);
-        if (written) $fatal(1,"accepted poisoned companion output");
+        for (integer kind=1;kind<=2;kind=kind+1) begin
+            reset(); inject=kind; issue(2,32,1,0);
+            while (!fault) @(negedge clk);
+            if (written || payload || scale_reads || ram_valid || master_request || start)
+                $fatal(1,"accepted poisoned companion input %d",kind);
+        end
         inject=0; reset(); run_case(4,256,2);
         $display("PASS projection DMA, 1..4 slots, K up to 8192, scale rollover, stalls, rounding, faults and reset");
         $finish;

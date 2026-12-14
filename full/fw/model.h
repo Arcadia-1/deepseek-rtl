@@ -21,7 +21,12 @@ _Static_assert(sizeof(Layer)==(29+385*3)*16,"descriptor layout");
 #define ROT ((const float*)0x20000000)
 #define IO ((volatile u32*)0x40000000)
 #ifdef REDUCED
-enum { H=32,F=32,Q=32,D=32,N=1,R=8,G=1,O=32,V=64,EG=32,WIN=2,ID=32,IH=1,KEEP=1,BS=1,BLOCKS=2,MAXLEN=64 };
+enum { H=32,F=32,Q=32,D=32,N=1,R=8,G=1,O=32,V=64,EG=32,ID=32,IH=1 };
+#ifdef DS_LONG_WINDOW
+enum { WIN=128,KEEP=8,BS=8,BLOCKS=2,MAXLEN=256 };
+#else
+enum { WIN=2,KEEP=1,BS=1,BLOCKS=2,MAXLEN=64 };
+#endif
 #else
 enum { H=5120,F=2304,Q=1280,D=512,N=64,R=64,G=8,O=1024,V=129280,EG=256,WIN=128,ID=128,IH=32,KEEP=512,BS=8,BLOCKS=2048,MAXLEN=1048576 };
 #endif

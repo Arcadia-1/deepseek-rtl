@@ -1,4 +1,6 @@
 """Differential test of two RV32 images on the same burst SoC, using only pins."""
+import argparse
+import hashlib
 import json
 import os
 import re
@@ -16,10 +18,12 @@ OUT = ROOT/'build/prefill-cases'
 
 def run(ids, tiled):
     tag = 'tile' if tiled else 'serial'
-    work = OUT/('-'.join(map(str, ids)) + '-' + tag)
+    long_window = len(ids)>64
+    key = hashlib.sha256(bytes(ids)).hexdigest()[:12] if long_window else '-'.join(map(str,ids))
+    work = OUT/(f'window-{key}-{tag}' if long_window else f'{key}-{tag}')
     work.mkdir(parents=True, exist_ok=True)
     weights = Fixture(work)
-    emit_image(work, weights, ids, list(range(64)), 2, small=True, prefill=tiled)
+    emit_image(work, weights, ids, list(range(64)), 2, small=True, prefill=tiled, long_window=long_window)
     weights.data.extend(bytes(-len(weights.data) % 8))
     weights.mapping[1].write_bytes(weights.data)
     (work/'spec.json').write_text(json.dumps(weights.spec))
@@ -32,7 +36,7 @@ def run(ids, tiled):
     for name in ('logits.f32', 'prefix.bin'):
         (work/name).unlink(missing_ok=True)
     env = dict(os.environ, DS_LOGITS='64', DS_PROFILE='1',
-               DS_LIMIT=os.getenv('DS_LIMIT', '5000000000'))
+               DS_LIMIT=os.getenv('DS_LIMIT', '60000000000' if long_window else '5000000000'))
     result = subprocess.run([BINARY, work], cwd=ROOT.parent, env=env,
                             text=True, capture_output=True)
     (work/'tokens.log').write_text(result.stdout)
@@ -51,6 +55,8 @@ def run(ids, tiled):
         np.testing.assert_allclose(logits, ref, rtol=1e-6, atol=1e-7)
         if tokens!=ref.argmax(1).tolist() or len(tokens)!=2:
             raise ValueError('independent reference mismatch')
+    if long_window and 'KV_CHECK window_crossed=1 sparse_replay=1' not in result.stderr:
+        raise ValueError('no observable sparse index traffic after window wrap')
     kv = (work/'prefix.bin').read_bytes()
     if len(kv)!=512*(3*(len(ids)//2)+len(ids)):
         raise ValueError('wrong compressed prefix size')
@@ -62,6 +68,17 @@ def run(ids, tiled):
     starts = [*range(0,len(ids),4 if tiled else 1), *range(len(ids),len(ids)+len(tokens)-1)]
     if seen!=[(p,l) for p in starts for l in range(40)]:
         raise ValueError(f'{work} unexpected layer schedule {seen}')
+    if long_window:
+        traces = [tuple(map(int, m)) for m in re.findall(
+            r'^KV_QUERY tag=(\d+) pos=(\d+) layer=(\d+)$',result.stderr,re.M)]
+        expected_queries = []
+        for first in starts:
+            width = min(4,len(ids)-first) if tiled and first<len(ids) else 1
+            for layer in (2,8,14,20,24,28,32,36):
+                for pos in range(first,first+width):
+                    expected_queries.extend([(2,pos,layer),(1,pos,layer)])
+        if traces!=expected_queries:
+            raise ValueError(f'{work} missing or misordered query intervals')
     print(work.name, 'tokens', tokens, 'cumulative bus counters', times, flush=True)
     # Each FP8 span is independently aligned to a 32-byte burst boundary.
     # All 200 matrices are internal to the fixture, far from a shard tail.
@@ -86,11 +103,21 @@ def compare(ids):
         tile = b['cycles']-(t[3][i-1]['cycles'] if i else 0)
         print('decode' if i else 'TTFT', 'serial', serial, 'tile', tile,
               'REGRESSION' if tile>serial else 'no cycle regression', flush=True)
-    print('PASS causal schedule', ids, 'exact logits and KV, saved beats', saved, flush=True)
+    print('PASS causal schedule length', len(ids), 'exact logits and KV, saved beats', saved, flush=True)
     return t[2]
 
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--long-window',action='store_true')
+    args = parser.parse_args()
+    if args.long_window:
+        # 32 complete tiles and a two-position tail. Keep the production
+        # ring size while reducing sparse capacity to force both pruning paths.
+        ids = [3,5]+[2+(j*j+13*j+7*(j//5))%62 for j in range(128)]
+        compare(ids)
+        print('PASS reduced 40-layer 130-position prompt, WIN=128 KEEP=8 BS=8 BLOCKS=2')
+        raise SystemExit(0)
     short = compare([3,5])
     long = compare([3,5,7,11,13,17,19])
     # Changing the suffix in the *same tile* cannot affect its first two

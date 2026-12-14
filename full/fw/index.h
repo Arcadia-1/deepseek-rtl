@@ -54,7 +54,12 @@ static void select_slots(const Layer*l,int layer,int src,int pos,int count){
     if(count<=KEEP){
         for(int i=0;i<count;i++)chosen[i]=i;
     }else{
+#ifdef DS_PREFILL
+        // QB will read the same unmodified rank vector later in the layer.
+        projection_one(l->iq,qr,iq,IH*ID,Q);
+#else
         linear(l->iq,qr,iq,IH*ID,Q,FP8,1);
+#endif
         float factor=invsqrt((float)(IH*ID));
         for(int h=0;h<IH;h++){
             rotate(iq+h*ID,ID,pos,1,0);

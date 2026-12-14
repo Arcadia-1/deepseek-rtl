@@ -60,7 +60,11 @@ if __name__ == '__main__':
     with Path(__file__).with_name('memories.csv').open() as manifest:
         expected = list(csv.DictReader(manifest))
     if prefill:
-        # Independently specify the extra memories. No additional RF or ROM.
+        # A shared ping-pong activation quantizer feeds every slot.
+        expected.append(dict(instance=f'{top}.core.prefill.controller.quantizer.samples',
+                             wrapper='ds_rf', depth='64', width='16', bits='1024',
+                             ports='RF 1R1W', write_granularity='16', read_clocks='1',
+                             init_file='', file_sha256=''))
         for slot in range(1, 4):
             stem = f'{top}.core.prefill.controller.companion[{slot}].dot.'
             for bank in range(5):

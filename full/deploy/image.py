@@ -151,9 +151,11 @@ def emit(args):
             else:lines.append(f"R {entry['addr']} {Path(entry['file']).name}")
         (out/'axi.txt').write_text('\n'.join(lines)+'\n')
 
-def emit_image(out,source,ids,lookup,new,*,headers=False,small=False,prefill=False):
+def emit_image(out,source,ids,lookup,new,*,headers=False,small=False,prefill=False,long_window=False):
     plan=out/"memory.txt"
-    if not ids or new<1 or len(ids)+new>(64 if small else 1048576):
+    if long_window and not small:raise ValueError('window fixture requires reduced dimensions')
+    limit=(256 if long_window else 64) if small else 1048576
+    if not ids or new<1 or len(ids)+new>limit:
         raise ValueError(f'{len(ids)} prompt + {new} generated outside compiled context')
     primes,sizes=layout(small)
     mem=[]
@@ -166,7 +168,10 @@ def emit_image(out,source,ids,lookup,new,*,headers=False,small=False,prefill=Fal
     add(0x5100000,'map.bin',np.array(lookup,dtype='<u4').tobytes())
     add(0x5200000,'hash.bin',multipliers(max(lookup)+1).tobytes()+np.array(primes,dtype='<u4').tobytes())
     add(0x20000000,'rope.bin',rotary(8 if small else 64,len(ids)+new))
-    name=('small-prefill' if small else 'prefill') if prefill else ('small' if small else 'release')
+    if small:
+        name=('window' if long_window else 'small')+('-prefill' if prefill else '')
+    else:
+        name='prefill' if prefill else 'release'
     fw=ROOT/'build'/(name+'.elf')
     for name,addr,blob in segments(fw):
         add(addr,name,blob)

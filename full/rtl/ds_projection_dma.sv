@@ -24,7 +24,7 @@ module ds_projection_dma (
     input logic ready,
     input logic [255:0] data
 );
-    typedef enum logic [3:0] {Idle, Check, Fetch, Supply, Start, Run, Drain, Failed} state_t;
+    typedef enum logic [3:0] {Idle, Check, Fetch, Supply, Flush, Start, Run, Drain, Failed} state_t;
     state_t state;
     logic [31:0] src[0:3], dst[0:3];
     logic [7:0] programmed;
@@ -34,7 +34,10 @@ module ds_projection_dma (
     logic [17:0] rows_left;
     logic [31:0] cursor;
     logic [31:0] pair_bf;
-    wire [31:0] unused_fraction = {ram_rdata[47:32],ram_rdata[15:0]};
+    logic [1:0] fraction;
+    // Only the selected word belongs to this vector. A neighbour in the
+    // first or last line may be outside the buffer entirely.
+    wire bad_word = fraction[cursor[2]];
     logic pending;
     logic [31:0] saved[0:3];
     wire [3:0] requests, valids, errors, running;
@@ -45,13 +48,20 @@ module ds_projection_dma (
     assign running[0] = master_busy;
     assign values[0] = master_result;
     assign busy = state != Idle;
-    assign fault = state == Failed;
-    assign x = cursor[2] ? pair_bf[31:16] : pair_bf[15:0];
-    assign push = active && state == Supply && load_id == 0;
+    wire q_valid, q_last, q_fault;
+    assign fault = state == Failed || q_fault;
+    wire load_word = active && !fault && q_valid;
+    ds_fp8_block quantizer (
+        .clk(clk), .rst_n(rst_n), .take(active && !fault && state==Supply && !bad_word),
+        .sample(cursor[2] ? pair_bf[31:16] : pair_bf[15:0]),
+        .end_vector(remaining==1), .valid(q_valid), .last(q_last),
+        .result(x), .fault(q_fault)
+    );
+    assign push = load_word && load_id == 0;
     assign start = active && state == Start;
     assign consume = active && state == Run && !pending && master_valid;
     wire writing = pending && (state == Run || state == Drain);
-    assign ram_valid = active && (state == Fetch || writing);
+    assign ram_valid = active && !fault && (state == Fetch || writing);
     assign ram_addr = {3'd0, writing ? dst[store_id] : cursor};
     assign ram_strb = writing ? 4'hf : 4'h0;
     assign ram_wdata = saved[store_id];
@@ -70,7 +80,7 @@ module ds_projection_dma (
         wire [34:0] unused_span;
         wire [5:0] unused_bytes;
         ds_dense #(.Lanes(32), .MaxK(8192)) dot (
-            .clk(clk), .rst_n(rst_n), .push(active && state == Supply && load_id == t),
+            .clk(clk), .rst_n(rst_n), .push(load_word && load_id == t),
             .start(start && mask[t]), .x(x), .fmt(2'd2),
             .weights(weights), .scales(scales), .nrows(nrows), .width_k(width_k),
             .busy(running[t]), .request(requests[t]), .address(unused_addr),
@@ -105,7 +115,7 @@ module ds_projection_dma (
             store_id <= 0;
             load_id <= 0;
             cursor <= 0;
-        end else if (active) begin
+        end else if (active && !fault) begin
             if (writing && ram_ready) begin
                 dst[store_id] <= dst[store_id] + 4;
                 if (store_id == last) begin
@@ -141,21 +151,27 @@ module ds_projection_dma (
                 end
                 Fetch: if (ram_ready) begin
                     pair_bf <= {ram_rdata[63:48],ram_rdata[31:16]};
+                    fraction <= {|ram_rdata[47:32],|ram_rdata[15:0]};
                     state <= Supply;
                 end
                 Supply: begin
-                    if (remaining == 1) begin
-                        if (load_id == last) state <= Start;
-                        else begin
-                            load_id <= load_id + 1'b1;
-                            cursor <= src[load_id + 1'b1];
-                            remaining <= width_k;
-                            state <= Fetch;
-                        end
-                    end else begin
+                    if (bad_word) state <= Failed;
+                    else if (remaining == 1) state <= Flush;
+                    else begin
                         cursor <= cursor + 4;
                         remaining <= remaining - 1'b1;
                         if (cursor[2]) state <= Fetch;
+                    end
+                end
+                // Keep load_id stable until the final reconstructed sample
+                // has been accepted by this slot's vector SRAM.
+                Flush: if (q_valid && q_last) begin
+                    if (load_id == last) state <= Start;
+                    else begin
+                        load_id <= load_id + 1'b1;
+                        cursor <= src[load_id + 1'b1];
+                        remaining <= width_k;
+                        state <= Fetch;
                     end
                 end
                 Start: state <= Run;
