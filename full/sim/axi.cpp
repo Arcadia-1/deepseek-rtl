@@ -21,6 +21,8 @@ using Model=Vds_soc_axi;
 #include <unistd.h>
 #include <cstdlib>
 
+#include "../tests/halt.hpp"
+
 using Page=std::array<unsigned char,4096>;
 static std::unordered_map<uint64_t,Page> pages;
 static constexpr uint64_t ram_end=1ULL<<35;
@@ -66,6 +68,7 @@ static unsigned rnd(){
     x^=x<<13;x^=x>>17;return x^=x<<5;
 }
 int main(int argc,char **argv)try{
+    if(argc==2 && std::string(argv[1])=="--halt-test")return halt_test();
     // Optional test-only stop at the next layer boundary. The write-through
     // RAM contains the architectural data, with no access to DUT internals.
     bool snapshot=argc==3 && std::string(argv[2])=="--capture-layer0";
@@ -110,8 +113,27 @@ int main(int argc,char **argv)try{
     uint64_t addr=0,data=0,reads=0,writes=0,tokens=0,n=0;
     unsigned mask=0;
     uint64_t weight_reads=0;
+    const bool profile=std::getenv("DS_PROFILE")!=nullptr;
+    uint32_t previous=~0u;
+    const char *columns=std::getenv("DS_LOGITS");
+    std::ofstream logits;
+    if(columns){
+        if(std::string(columns)!="129280" || snapshot)
+            throw std::runtime_error("AXI logit export requires DS_LOGITS=129280 and release firmware");
+        logits.open(std::string(argv[1])+"/logits.f32",std::ios::binary);
+        if(!logits)throw std::runtime_error("cannot create logit trace");
+    }
     uint64_t limit=std::getenv("DS_LIMIT")?strtoull(std::getenv("DS_LIMIT"),nullptr,10):UINT64_MAX;
     for(;n<limit && !t.halted && !t.trap;n++){
+        if(profile && previous!=t.progress){
+            previous=t.progress;
+            std::cerr<<"pos="<<(previous>>8)<<" layer="<<(previous&255)
+                     <<" cycles="<<n<<" reads="<<reads<<" writes="<<writes;
+#ifdef DS_BURST
+            std::cerr<<" beats="<<beats<<" bursts="<<bursts;
+#endif
+            std::cerr<<"\n";
+        }
         if(snapshot && t.progress==1)break;
         unsigned v=rnd();
 
@@ -164,7 +186,20 @@ int main(int argc,char **argv)try{
         uint64_t ra=t.m_axi_araddr;
         if(t.m_axi_awvalid && t.m_axi_awready){aw=true;addr=t.m_axi_awaddr;}
         if(t.m_axi_wvalid && t.m_axi_wready){w=true;data=t.m_axi_wdata;mask=t.m_axi_wstrb;}
-        if(t.token_valid && t.token_ready){std::cout<<"TOKEN "<<t.token_id<<std::endl;tokens++;}
+        if(t.token_valid && t.token_ready){
+            if(columns){
+                // Sample committed write-through RAM on the token handshake.
+                for(unsigned pos=0;pos<129280*4;pos+=4096){
+                    auto page=pages.find((0x05400000u+pos)>>12);
+                    if(page==pages.end())throw std::runtime_error("missing logit page");
+                    unsigned left=129280*4-pos;
+                    logits.write(reinterpret_cast<const char*>(page->second.data()),left<4096?left:4096);
+                }
+                logits.flush();
+                if(!logits)throw std::runtime_error("logit export failed");
+            }
+            std::cout<<"TOKEN "<<t.token_id<<std::endl;tokens++;
+        }
         t.clk=1;t.eval();t.clk=0;
 #ifdef DS_BURST
         if(take_r){

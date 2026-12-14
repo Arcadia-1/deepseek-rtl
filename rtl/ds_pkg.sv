@@ -8,6 +8,16 @@ package ds_pkg;
         ExpertId = 12, ExpertStart = 13, MoeResult = 14;
 
     /* verilator lint_on UNUSEDPARAM */
+    // Negate each half independently. The low half alone selects whether
+    // the upper half receives the carry from adding one to the complement.
+    function automatic [63:0] negate64(input logic [63:0] value);
+        logic [31:0] high;
+        begin
+            high = |value[31:0] ? ~value[63:32] : -value[63:32];
+            negate64 = {high, -value[31:0]};
+        end
+    endfunction
+
     // Binary reduction, no priority chain. Zero maps to zero.
     function automatic [5:0] msb64(input logic [63:0] value);
         logic [31:0] half;

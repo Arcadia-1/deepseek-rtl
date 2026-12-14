@@ -107,7 +107,7 @@ module ds_dot8 (
             sign_q <= block_sum[41];
             valid <= scaled_valid;
             last <= scaled_last;
-            value <= sign_q ? -$signed(shifted) : $signed(shifted);
+            value <= sign_q ? ds_pkg::negate64(shifted) : shifted;
         end
     end
 endmodule

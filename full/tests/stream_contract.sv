@@ -1,11 +1,11 @@
 // No assumptions on AXI backpressure. Model a programmed 64KiB shard.
 module stream_contract (
-    input wire clk, request, arready, rvalid, rlast,
+    input wire clk, stop_issue, request, arready, rvalid, rlast,
     input wire [1:0] rresp,
     input wire [15:0] offset, bytes,
     input wire wide
 );
-    logic rst_n=0, past_valid=0;
+    logic rst_n=0, past_valid=0, stopped=0;
     wire [39:0] araddr;
     wire [7:0] arlen;
     wire [2:0] arsize;
@@ -14,7 +14,7 @@ module stream_contract (
     wire [255:0] data;
     localparam logic [39:0] Base=40'h0812340000;
     ds_axi_stream #(.Outstanding(4)) dut(
-        .clk(clk),.rst_n(rst_n),.clear(1'b0),.abort_stream(1'b0),
+        .clk(clk),.rst_n(rst_n),.clear(1'b0),.abort_stream(1'b0),.stop_issue(stop_issue),
         .request(request),.address({8'd1,24'd0,offset}),.size(wide?6'd32:6'd8),
         .span({19'd0,bytes}),.mapped(1'b1),.base(Base),.length(40'd65528),
         .ready(ready),.data(data),.fault(fault),.idle(idle),
@@ -25,6 +25,7 @@ module stream_contract (
     always @(posedge clk) begin
         rst_n<=1;
         past_valid<=rst_n;
+        if(rst_n && stop_issue) stopped<=1;
         if(rst_n && arvalid) begin
             assert(arburst==1 && arlen<16);
             assert(arsize==5 || arsize==3);
@@ -38,7 +39,8 @@ module stream_contract (
                 assert($stable(arlen) && $stable(arsize));
             end
             if($past(fault)) assert(fault && !ready);
-            if($past(rvalid && rready && |rresp)) assert(fault);
+            if($past(stop_issue) && arvalid) assert($past(arvalid && !arready));
+            if($past(rvalid && rready && |rresp && !stop_issue && !stopped)) assert(fault);
         end
     end
 endmodule

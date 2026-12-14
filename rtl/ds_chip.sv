@@ -32,7 +32,8 @@ module ds_chip #(
         GATE = 3,
         FLUSH = 4,
         SCORE = 5,
-        MULTIPLY = 6
+        MULTIPLY = 6,
+        INTERP = 7
     } state_t;
     state_t state;
     logic [12:0] col, last_col;
@@ -70,16 +71,15 @@ module ds_chip #(
 
     wire signed [29:0] x_operand;
     wire [12:0] read_col = state != GATE ? 13'd0 : (load_w && col != last_col ? col + 1'b1 : col);
-    ds_sram_dp #(
+    ds_sram_sp #(
         .Width(30),
         .Depth(5120)
     ) gate_input (
         .clk(clk),
-        .we (load_x),
-        .wa (col),
+        .en (1'b1),
+        .mask(load_x),
+        .addr(load_x ? col : read_col),
         .wd (q),
-        .re (1'b1),
-        .ra (read_col),
         .rd (x_operand)
     );
     wire emit, packed_done;
@@ -116,7 +116,7 @@ module ds_chip #(
         .rd (segment)
     );
     wire [19:0] score_q16=20'(({1'b0,segment[35:13],16'b0}+{11'b0,interp}+40'd524288)>>20);
-    wire [31:0] score = underflow ? 32'd0 : {12'd0, score_q16};
+    logic [31:0] score;
     always_ff @(posedge clk) begin
         if (load_w) begin
             lhs <= x_operand;
@@ -179,6 +179,11 @@ module ds_chip #(
                 MULTIPLY: state <= FLUSH;
                 FLUSH: begin
                     if (sum >= (74'sd40 <<< 48)) front_error <= 1;
+                    state <= INTERP;
+                end
+                INTERP: begin
+                    // Hold the interpolated score through any ROUTE stalls.
+                    score <= underflow ? 32'd0 : {12'd0, score_q16};
                     state <= SCORE;
                 end
                 SCORE:

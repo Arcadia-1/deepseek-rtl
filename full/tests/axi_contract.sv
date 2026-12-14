@@ -1,5 +1,5 @@
 // Safety under arbitrary bus stalls and responses. No fairness assumptions.
-module axi_contract(input wire clk,
+module axi_contract(input wire clk, stop_issue,
     input wire ram_valid, weight_valid, mapped,
     input wire [39:0] base, length,
     input wire [34:0] ram_addr, input wire [31:0] ram_wdata, input wire [3:0] ram_strb,
@@ -29,6 +29,11 @@ module axi_contract(input wire clk,
                                m_axi_rready || m_axi_bready || weight_ready || ram_ready));
         end
         if(prev) begin
+            if($past(stop_issue)) begin
+                if(m_axi_arvalid)assert($past(m_axi_arvalid && !m_axi_arready));
+                if(m_axi_awvalid)assert($past(m_axi_awvalid && !m_axi_awready));
+                if(m_axi_wvalid)assert($past(m_axi_wvalid && !m_axi_wready));
+            end
             if($past(m_axi_arvalid && !m_axi_arready))
                 assert(m_axi_arvalid && $stable(m_axi_araddr));
             if($past(m_axi_awvalid && !m_axi_awready))

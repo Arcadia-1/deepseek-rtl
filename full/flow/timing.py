@@ -45,15 +45,17 @@ def read_case(block, corner, period):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--require', type=int, choices=(100, 500), default=100)
+    parser.add_argument('--require', type=int, choices=(100, 250, 500), default=100)
+    parser.add_argument('--dense', action='store_true', help='require all 32-lane dense macro cases')
     args = parser.parse_args()
-    rows = [read_case(block, corner, period) for block in BLOCKS
-            for corner in ('ss', 'tt', 'ff') for period in (10, 2)]
+    blocks = BLOCKS + (('ds_dense',) if args.dense else ())
+    rows = [read_case(block, corner, period) for block in blocks
+            for corner in ('ss', 'tt', 'ff') for period in (10, 4, 2)]
     with (DIR / 'timing.csv').open('w') as f:
         writer = csv.DictWriter(f, fieldnames=rows[0], lineterminator='\n')
         writer.writeheader()
         writer.writerows(rows)
-    for mhz in (100, 500):
+    for mhz in (100, 250, 500):
         cases = [r for r in rows if r['MHz'] == mhz]
         failures = [r for r in cases if r['status'] != 'PASS']
         print(f'{mhz} MHz: {len(cases)-len(failures)}/{len(cases)} block corners passed')

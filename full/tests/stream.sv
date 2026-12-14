@@ -3,7 +3,7 @@
 `timescale 1ns/1ps
 module stream_test;
     localparam logic [39:0] Base = 40'h0800000000;
-    logic clk=0, rst_n=0, clear=0, abort_stream=0, request=0, mapped=1;
+    logic clk=0, rst_n=0, clear=0, abort_stream=0, stop_issue=0, request=0, mapped=1;
     logic [47:0] address;
     logic [34:0] span;
     logic [5:0] size;
@@ -26,7 +26,7 @@ module stream_test;
     task start_read(input integer offset, bytes, width);
         address={8'd1,40'd0}+offset;
         span=bytes; size=width; request=1;
-        tick(); tick();
+        tick(); tick(); tick();
     endtask
     task accept(input integer offset, beats, width_log2);
         if(!arvalid) tick();
@@ -78,7 +78,7 @@ module stream_test;
         // Do not let a wrapped physical end bypass the bounds check.
         base=40'hffffffffe0; length=32;
         address={8'd1,40'hffffffffe0}; span=64; size=32; request=1;
-        tick(); tick(); recover();
+        tick(); tick(); tick(); recover();
         base=Base; length=4096;
         start_read(0,64,32); accept(0,2,5);
         respond(0,1,0); recover(); // early RLAST
@@ -95,20 +95,36 @@ module stream_test;
         if(!fault || idle) $fatal(1,"abort lost pending AR");
         accept(0,1,5); respond(0,1,0); recover();
         // Stall all local consumption and fill the FIFO. Check every lane.
-        start_read(0,160,8); accept(0,5,5);
+        start_read(0,1056,8); tick();
+        arready=1;
+        if(!arvalid || araddr!=Base || arlen!=15) $fatal(1,"first AR");
+        tick();
+        if(!arvalid || araddr!=Base+512 || arlen!=15) $fatal(1,"consecutive AR");
+        tick(); arready=0;
+        if(arvalid) $fatal(1,"credit exceeded");
         request=0;
-        for(j=0;j<4;j=j+1) respond({4{64'(10+j)}},0,0);
+        for(j=0;j<32;j=j+1) respond({4{64'(10+j)}},j%16==15,0);
         if(rready) $fatal(1,"FIFO overflow");
+        accept(1024,1,5);
         request=1;
-        for(j=0;j<20;j=j+1) begin
+        for(j=0;j<132;j=j+1) begin
             #1;
             if(!ready || data[63:0]!==10+j/4 || fault) $fatal(1,"FIFO order %0d",j);
-            if(j==4) respond({4{64'd14}},1,0);
+            if(j==4) respond({4{64'd42}},1,0);
             else tick();
             address=address+8; span=span-8;
         end
         request=0;
         if(!idle || fault) $fatal(1,"final drain");
+        // A core stop preserves a stalled AR but forbids its successor.
+        start_read(0,1024,32); tick(); stop_issue=1; request=0; tick();
+        accept(0,16,5);
+        for(j=0;j<16;j=j+1) begin
+            if(arvalid || ready || fault) $fatal(1,"stop issued another request");
+            respond(0,j==15,0);
+        end
+        if(!idle || fault) $fatal(1,"stop drain");
+        clear=1; tick(); clear=0; stop_issue=0;
         $display("PASS burst: 4 KiB split, 8/16/24-byte tails, bounds, AR stalls, FIFO full, RRESP, RLAST, abort and soft recovery");
         $finish;
     end

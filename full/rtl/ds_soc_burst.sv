@@ -74,7 +74,8 @@ module ds_soc_burst #(
     assign halted = bad || (core_rst_n && core_halted);
     assign status=cfg_error ? 32'h306 : |fault ? (32'h300 | {29'b0,fault}) :
                   burst_fault ? 32'h307 : core_rst_n ? core_status : 32'd0;
-    assign token_valid = core_rst_n && core_valid && !bad;
+    wire issue = core_rst_n && !bad && !core_halted && !trap;
+    assign token_valid = issue && core_valid;
     // Synchronous reset input. Register distribution, including soft restart.
     always_ff @(posedge clk) core_rst_n <= rst_n && running && !bad && !clear;
 
@@ -121,7 +122,8 @@ module ds_soc_burst #(
     );
     ds_axi_stream #(.Outstanding(Outstanding)) prefetch (
         .clk(clk),.rst_n(rst_n),.clear(clear),.abort_stream(|fault || cfg_error),
-        .request(weight_valid && bulk && core_rst_n),.address(weight_addr),
+        .stop_issue(core_halted || trap),
+        .request(weight_valid && bulk && issue),.address(weight_addr),
         .span(weight_span),.size(weight_bytes),.mapped(mapped),.base(base),.length(length),
         .ready(burst_ready),.data(burst_data),.fault(burst_fault),.idle(burst_idle),
         .araddr(w_axi_araddr),.arlen(w_axi_arlen),.arsize(w_axi_arsize),
@@ -130,13 +132,13 @@ module ds_soc_burst #(
         .rvalid(w_axi_rvalid),.rready(w_axi_rready));
     ds_axi_bridge memory (
         .clk(clk),
-        .ram_valid(ram_valid && core_rst_n),
+        .ram_valid(ram_valid && issue),
         .ram_ready(ram_ready),
         .ram_addr(ram_addr),
         .ram_wdata(ram_wdata),
         .ram_strb(ram_strb),
         .ram_rdata(ram_rdata),
-        .weight_valid(weight_valid && !bulk && core_rst_n),
+        .weight_valid(weight_valid && !bulk && issue),
         .weight_ready(lite_ready),
         .weight_addr(weight_addr),
         .weight_data(lite_data),
@@ -144,6 +146,7 @@ module ds_soc_burst #(
         .rst_n(rst_n),
         .clear(clear),
         .quiescent(quiescent),
+        .stop_issue(!issue),
         .mapped(mapped),
         .base(base),
         .length(length),

@@ -1,4 +1,4 @@
-read_verilog -sv -formal rtl/ds_axi_stream.sv tests/stream_contract.sv
+read_verilog -sv -formal ../rtl/ds_sram_dp.sv rtl/ds_axi_stream.sv tests/stream_contract.sv
 prep -top stream_contract -flatten
 async2sync
 chformal -lower
@@ -6,10 +6,10 @@ memory_map
 opt_clean
 sat -verify -prove-asserts -seq 12
 design -reset
-read_verilog -sv -formal rtl/ds_axi_stream.sv tests/stream_bounds.sv
+read_verilog -sv -formal ../rtl/ds_sram_dp.sv rtl/ds_axi_stream.sv tests/stream_bounds.sv
 prep -top stream_bounds -flatten
 async2sync
 chformal -lower
 memory_map
 opt
-sat -verify -prove-asserts -seq 6
+sat -verify -prove-asserts -seq 7

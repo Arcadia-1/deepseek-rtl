@@ -1,0 +1,64 @@
+// Drive the real CPU through external pins only. A store and a token write
+// after the stop instruction make unintended continued execution observable.
+static int halt_test(){
+    Verilated::randReset(2);
+    Model t;
+    t.clk=0; t.rst_n=0; t.cfg_valid=t.cfg_run=t.fault_clear=0;
+    t.m_axi_rvalid=t.m_axi_bvalid=t.m_axi_rresp=t.m_axi_bresp=0;
+    t.m_axi_arready=t.m_axi_awready=t.m_axi_wready=t.token_ready=1;
+#ifdef DS_BURST
+    t.w_axi_arready=1; t.w_axi_rvalid=t.w_axi_rlast=t.w_axi_rresp=0;
+#endif
+    auto tick=[&](){t.eval();t.clk=1;t.eval();t.clk=0;t.eval();};
+    for(int i=0;i<6;i++)tick();
+    t.rst_n=1;tick();
+    // Reconfigure and boot after each soft clear, including a return to fault.
+    for(bool reject : {true,false,true}){
+        const uint8_t map[]={1,8,0,0,0,0,0,0,0,0,32};
+        for(auto byte:map){
+            if(!t.cfg_ready)throw std::runtime_error("configuration unavailable");
+            t.cfg_valid=1;t.cfg_data=byte;tick();
+        }
+        t.cfg_valid=0;t.cfg_run=1;tick();t.cfg_run=0;
+        const uint32_t code[]={
+            0x400000b7,0x02a00113, // x1 = MMIO, x2 = 42
+            0x0020a623,           // progress = 42
+            reject ? 0x0000aa23u : 0x0000a423u, // start zero-size dense or stop(0)
+            0x00202023,0x0020a223,0x0000006f,0x00000013
+        };
+        int quiet=0;
+        for(int i=0;i<20000 && quiet<256;i++){
+            t.eval();
+            if(t.trap || t.token_valid || t.m_axi_awvalid || t.m_axi_wvalid)
+                throw std::runtime_error("unexpected trap, token or RAM store");
+#ifdef DS_BURST
+            if(t.w_axi_arvalid)throw std::runtime_error("unexpected weight burst");
+#endif
+            if(t.halted){
+                if(t.m_axi_arvalid || t.progress!=42 || t.cfg_ready ||
+                   t.status!=(reject?0x120u:0u) || bool(t.fault_irq)!=reject)
+                    throw std::runtime_error("halt status or traffic violation");
+                quiet++;
+            }else if(quiet)throw std::runtime_error("spontaneous restart");
+            bool read=t.m_axi_arvalid && t.m_axi_arready;
+            bool consumed=t.m_axi_rvalid && t.m_axi_rready;
+            auto address=t.m_axi_araddr;
+            tick();
+            if(consumed)t.m_axi_rvalid=0;
+            if(read){
+                if(address<0x10000 || address>=0x10000+sizeof code || (address&7))
+                    throw std::runtime_error("unexpected fetch");
+                unsigned k=(address-0x10000)/4;
+                t.m_axi_rdata=code[k] | (uint64_t(code[k+1])<<32);
+                t.m_axi_rvalid=1;
+            }
+        }
+        if(quiet!=256 || t.m_axi_rvalid)throw std::runtime_error("halt or drain timeout");
+        t.fault_clear=1;tick();t.fault_clear=0;tick();
+        if(t.halted || t.fault_irq || t.status || !t.cfg_ready || t.progress)
+            throw std::runtime_error("soft clear failed");
+    }
+    t.final();
+    std::cout<<"PASS halt: rejected shape, stop(0), restart, 256 quiet cycles each\n";
+    return 0;
+}

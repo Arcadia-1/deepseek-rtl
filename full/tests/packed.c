@@ -1,0 +1,72 @@
+// Native comparison against the pre-packing quantizer at e9ef265.
+#include <stdio.h>
+#define section(s) unused
+#define _start firmware_entry
+#define memset ds_memset
+#define memcpy ds_memcpy
+#include "../fw/main.c"
+#undef memcpy
+#undef memset
+#undef _start
+#undef section
+
+static void reference(float *x,int n,int group){
+    static const float fp4[]={0,.5f,1,1.5f,2,3,4,6};
+    for(int i=0;i<n;i+=group){
+        float m=group==16 ? 6.f/512 : 6.f*0x1p-126f;
+        for(int j=i;j<i+group;j++) if(ab(x[j])>m)m=ab(x[j]);
+        float s;
+        if(group==16)s=e4(m/6);
+        else{
+            s=val(bits(m/6)&0x7f800000);
+            if(s*6<m)s*=2;
+        }
+        for(int j=i;j<i+group;j++){
+            int k=0; float v=ab(x[j])/s;
+            while(k<7){
+                float mid=(fp4[k]+fp4[k+1])*.5f;
+                if(v<mid || (v==mid && !(k&1)))break;
+                k++;
+            }
+            x[j]=bf((x[j]<0?-s:s)*fp4[k]);
+        }
+    }
+}
+
+int main(void){
+    u32 seed=1214;
+    for(int src=0;src<4;src++){
+        for(int i=0;i<(1<<20);i++){
+            u64 actual=((u64)slot_bank(src,i)<<28)+slot_offset(i);
+            if(actual!=(1ULL<<32)+((u64)src<<29)+((u64)i<<9)) return 1;
+        }
+    }
+    for(int trial=0;trial<512;trial++){
+        u32 slot[128];
+        float inputs[D+ID],ref[D+ID],decoded[D+ID];
+        for(int i=0;i<128;i++)slot[i]=0xa5a5a5a5;
+        for(int i=0;i<D+ID;i++){
+            seed=seed*1664525+1013904223;
+            float x=val((seed&0x807fffff)|((110+trial%32)<<23));
+            if(!trial)x=0;
+            if(trial==1)x=(i&1)?-0.f:-0x1p-100f;
+            if(trial==2)x=(float[]){6,.25f,.75f,1.25f,-1.75f,2.5f,-3.5f,5}[i&7];
+            if(trial==3)x=(i&1)?0x1p-126f:-0x1p-126f;
+            inputs[i]=ref[i]=x;
+        }
+        reference(ref,D,16);
+        reference(ref+D,ID,32);
+        quant4(inputs,D,16,slot);
+        quant4(inputs+D,ID,32,slot+KV_WORDS);
+        unpack4(decoded,D,16,slot);
+        unpack4(decoded+D,ID,32,slot+KV_WORDS);
+        if(trial==2 && (slot[0]!=0x6e4c2207 || (slot[D/8]&255)!=0x38 ||
+                       (slot[KV_WORDS+ID/8]&255)!=127))return 2;
+        for(int i=0;i<D+ID;i++)
+            if(bits(ref[i])!=bits(decoded[i]))return 3;
+        for(int i=KV_WORDS+KEY_WORDS;i<128;i++)if(slot[i]!=0xa5a5a5a5)return 4;
+    }
+    printf("PASS packed KV: %u bytes in 512, 512 bit-exact cases, 4 x 2^20 addresses\n",
+           4u*(KV_WORDS+KEY_WORDS));
+    return 0;
+}

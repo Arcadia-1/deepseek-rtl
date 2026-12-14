@@ -56,8 +56,12 @@ static void quant8(float *x,int n){
         for(int j=i;j<i+32;j++)x[j]=e4(x[j]/scale)*scale;
     }
 }
-static void quant4(float *x,int n,int group){
-    static const float fp4[]={0,.5f,1,1.5f,2,3,4,6};
+static u32 encode8(float a);
+static const float fp4[]={0,.5f,1,1.5f,2,3,4,6};
+// Queries are quantized in place. Cached vectors use little-endian E2M1
+// nibbles followed by one scale byte per group, rounded up to a word.
+static void quant4(float *x,int n,int group,volatile u32 *dst){
+    u32 scales=0;
     for(int i=0;i<n;i+=group){
         float m=group==16 ? 6.f/512 : 6.f*0x1p-126f;
         for(int j=i;j<i+group;j++) if(ab(x[j])>m)m=ab(x[j]);
@@ -67,6 +71,16 @@ static void quant4(float *x,int n,int group){
             s=val(bits(m/6)&0x7f800000);
             if(s*6<m)s*=2;
         }
+        if(dst){
+            int g=i/group;
+            u32 code=group==16 ? encode8(s) : bits(s)>>23;
+            scales|=code<<((g&3)*8);
+            if((g&3)==3 || i+group==n){
+                dst[n/8+g/4]=scales;
+                scales=0;
+            }
+        }
+        u32 word=0;
         for(int j=i;j<i+group;j++){
             int k=0; float v=ab(x[j])/s;
             while(k<7){
@@ -74,7 +88,25 @@ static void quant4(float *x,int n,int group){
                 if(v<mid || (v==mid && !(k&1)))break;
                 k++;
             }
-            x[j]=bf((x[j]<0?-s:s)*fp4[k]);
+            if(dst){
+                word|=(u32)(k|(x[j]<0 ? 8 : 0))<<((j&7)*4);
+                if((j&7)==7){dst[j/8]=word;word=0;}
+            }else x[j]=bf((x[j]<0?-s:s)*fp4[k]);
+        }
+    }
+}
+static void unpack4(float *x,int n,int group,const volatile u32 *src){
+    u32 scales=0;
+    for(int i=0;i<n;i+=group){
+        int g=i/group;
+        if((g&3)==0)scales=src[n/8+g/4];
+        u32 code=scales&255;
+        scales>>=8;
+        float s=group==16 ? decode8(code) : val(code<<23);
+        for(int j=i;j<i+group;j+=8){
+            u32 word=src[j/8];
+            for(int k=0;k<8;k++,word>>=4)
+                x[j+k]=bf(((word&8)?-s:s)*fp4[word&7]);
         }
     }
 }

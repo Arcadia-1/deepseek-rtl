@@ -30,7 +30,7 @@ module ds_quant (
     wire  [ 5:0] high = ds_pkg::msb64({31'd0, peak});
     wire  [ 5:0] base = high > 10 ? high - 6'd8 : 6'd2;
     wire  [33:0] element;
-    ds_sram_dp #(
+    ds_rf #(
         .Width(34),
         .Depth(64)
     ) samples (

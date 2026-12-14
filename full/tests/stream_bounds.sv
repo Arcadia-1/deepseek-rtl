@@ -23,7 +23,7 @@ module stream_bounds(
                stop_addr<=limit && limit<=(42'd1<<40);
 
     ds_axi_stream dut (
-        .clk(clk), .rst_n(cycle!=0), .clear(1'b0), .abort_stream(1'b0),
+        .clk(clk), .rst_n(cycle!=0), .clear(1'b0), .abort_stream(1'b0), .stop_issue(1'b0),
         .request(1'b1), .address({8'd1,offset}), .size(wide ? 6'd32 : 6'd8),
         .span(bytes), .mapped(mapped), .base(base), .length(length),
         .arready(1'b0), .rdata(256'd0), .rvalid(1'b0), .rlast(1'b0), .rresp(2'd0),
@@ -38,9 +38,9 @@ module stream_bounds(
             mapped<=mapped_in;
             wide<=wide_in;
         end
-        if(cycle<5) cycle<=cycle+1'b1;
-        if(cycle>=1 && cycle<4) assert(!arvalid);
-        if(cycle>=4) begin
+        if(cycle<6) cycle<=cycle+1'b1;
+        if(cycle>=1 && cycle<5) assert(!arvalid);
+        if(cycle>=5) begin
             assert(arvalid==legal);
             assert(fault==!legal);
             if(legal) begin

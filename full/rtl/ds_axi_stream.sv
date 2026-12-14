@@ -4,7 +4,7 @@
 module ds_axi_stream #(
     parameter integer Outstanding = 16
 ) (
-    input logic clk, rst_n, clear, abort_stream,
+    input logic clk, rst_n, clear, abort_stream, stop_issue,
     input logic request,
     input logic [47:0] address,
     input logic [34:0] span,
@@ -25,7 +25,7 @@ module ds_axi_stream #(
     input logic rlast, rvalid,
     output logic rready
 );
-    typedef enum logic [1:0] {Idle, Translate, Stream, Failed} state_t;
+    typedef enum logic [2:0] {Idle, Translate, Bounds, Stream, Failed, Drain} state_t;
     state_t state;
     logic [47:0] expected;
     logic [34:0] remaining;
@@ -34,15 +34,22 @@ module ds_axi_stream #(
     logic [30:0] issue_left, receive_left;
     logic [3:0] receive_index;
     logic [$clog2(Outstanding+1)-1:0] pending;
-    logic [255:0] fifo[0:3];
-    logic [1:0] head, tail;
-    logic [2:0] fill;
-    wire [40:0] physical={1'b0,base}+{1'b0,expected[39:0]};
+    // Two visible words support unaligned reads. Spill up to 30 more
+    // into a synchronous 1R1W memory, with no read/write collisions.
+    logic [4:0] head, tail;
+    logic [5:0] fill;
+    logic [255:0] first, second;
+    wire [255:0] fetched;
+    logic fetched_valid;
+    wire [255:0] lookahead = fetched_valid ? fetched : second;
+    wire [39:0] physical=base+expected[39:0];
     // Check the offset before relocation. base+offset+span can need 42 bits
     // on an invalid command, whereas offset+span always fits in 41.
     wire [40:0] logical_end={1'b0,expected[39:0]}+{6'd0,remaining};
     wire [40:0] limit={1'b0,base}+{1'b0,length};
-    wire [40:0] aligned_end=(physical+{6'd0,remaining}+31)&~41'd31;
+    logic [40:0] end_q;
+    logic [39:0] length_q;
+    logic illegal_q;
     wire [35:0] unused_low_extent={1'b0,remaining}+{31'b0,physical[4:0]}+36'd31;
     wire [4:0] space=5'd16-{1'b0,issue_ptr[8:5]};
     // The last shard word may have only 8, 16 or 24 mapped bytes.
@@ -67,17 +74,28 @@ module ds_axi_stream #(
     wire transfer=request && ready;
     wire pop=transfer && offset_next>=32;
     wire mismatch=address!=expected || size!=step || span!=remaining;
-    wire [511:0] pair={fifo[head+2'd1],fifo[head]};
+    wire [511:0] pair={lookahead,first};
+    wire [255:0] incoming=narrow_rx ? assembled : rdata;
+    wire spill=state==Stream && push && (pop ? fill>=3 : fill>=2);
+    wire refill=pop && fill>=3;
+    ds_sram_dp #(.Width(256),.Depth(32)) backlog (
+        .clk(clk),.we(spill),.wa(tail),.wd(incoming),
+        .re(refill),.ra(head),.rd(fetched));
+    wire failed_rx=received && (|rresp || rlast!=end_burst);
+    wire bad_command=request && mismatch;
+    // Reserve the credit for an AR accepted this cycle as well.
+    wire credit=int'(pending)+int'(accepted)<Outstanding;
     assign data=256'(pair>>{expected[4:0],3'd0});
-    assign ready=state==Stream && available && !mismatch;
+    assign ready=state==Stream && available && !mismatch && !stop_issue && !abort_stream;
     assign arburst=2'b01;
-    assign rready=pending!=0 && (state==Failed || fill<4);
-    assign idle=(state==Idle || state==Failed) && pending==0 && !arvalid;
+    assign rready=pending!=0 && (state==Failed || state==Drain || fill<32);
+    assign idle=(state==Idle || state==Failed || state==Drain) && pending==0 && !arvalid;
     assign fault=state==Failed;
 
     always_ff @(posedge clk) begin
         if(!rst_n || (clear && idle)) begin
             state<=Idle;
+            fetched_valid<=0;
             lane<=0; tail_words<=0; arsize<=0; pending<=0; arvalid<=0; araddr<=0; arlen<=0;
             fill<=0; head<=0; tail<=0; issue_left<=0; receive_left<=0;
             issue_ptr<=0; receive_index<=0; expected<=0; remaining<=0; step<=0;
@@ -97,31 +115,42 @@ module ds_axi_stream #(
                 receive_index<=receive_index+1'b1;
             end
             case(state)
-                Idle: if(request) begin
+                Idle: if(request && !stop_issue && !abort_stream) begin
                     expected<=address;
                     remaining<=span;
                     step<=size;
                     state<=Translate;
                 end
                 Translate: begin
-                    if(!mapped || base[4:0]!=0 || length[2:0]!=0 || (step!=8 && step!=32) || remaining==0 ||
-                        remaining[2:0]!=0 || (step==32 && remaining[4:0]!=0) ||
-                        logical_end>{1'b0,length} || limit>(41'd1<<40)) state<=Failed;
+                    // Capture the synchronous map result once. The map port
+                    // may subsequently be used for a different scale read.
+                    illegal_q<=!mapped || base[4:0]!=0 || length[2:0]!=0 ||
+                        (step!=8 && step!=32) || remaining==0 || remaining[2:0]!=0 ||
+                        (step==32 && remaining[4:0]!=0) || limit>(41'd1<<40);
+                    end_q<=logical_end;
+                    length_q<=length;
+                    issue_ptr<={physical[39:5],5'b0};
+                    issue_left<=unused_low_extent[35:5];
+                    receive_left<=unused_low_extent[35:5];
+                    receive_index<=physical[8:5];
+                    state<=Bounds;
+                end
+                Bounds: begin
+                    if(illegal_q || end_q>{1'b0,length_q}) state<=Failed;
                     else begin
-                        tail_words<=aligned_end>limit ? limit[4:3] : 0;
+                        // Base is 32-byte aligned. Only an end in the final
+                        // partial word requires a narrow transaction.
+                        tail_words<=end_q>{1'b0,length_q[39:5],5'b0} ? length_q[4:3] : 0;
                         lane<=0;
                         partial<=0;
-                        issue_ptr<={physical[39:5],5'b0};
-                        issue_left<=unused_low_extent[35:5];
-                        receive_left<=unused_low_extent[35:5];
-                        receive_index<=physical[8:5];
-                        fill<=0; head<=0; tail<=0;
+                        fill<=0; head<=0; tail<=0; fetched_valid<=0;
                         state<=Stream;
                     end
                 end
                 Stream: begin
                     // No dependency from ARREADY to ARVALID or RREADY.
-                    if(!arvalid && issue_left!=0 && int'(pending)<Outstanding) begin
+                    if((!arvalid || arready) && issue_left!=0 && credit &&
+                       !stop_issue && !abort_stream && !failed_rx && !bad_command) begin
                         arvalid<=1;
                         araddr<=issue_ptr;
                         arsize<=narrow_issue ? 3'd3 : 3'd5;
@@ -129,11 +158,15 @@ module ds_axi_stream #(
                         issue_ptr<=issue_ptr+{30'd0,beats,5'd0};
                         issue_left<=issue_left-{26'd0,beats};
                     end
-                    if(push) begin
-                        fifo[tail]<=narrow_rx ? assembled : rdata;
-                        tail<=tail+1'b1;
+                    if(spill) tail<=tail+1'b1;
+                    if(refill) head<=head+1'b1;
+                    fetched_valid<=refill;
+                    if(fetched_valid) second<=fetched;
+                    if(pop && fill>=2) first<=lookahead;
+                    if(push && !spill) begin
+                        if(fill==0 || (pop && fill==1)) first<=incoming;
+                        else second<=incoming;
                     end
-                    if(pop) head<=head+1'b1;
                     case({push,pop})
                         2'b10: fill<=fill+1'b1;
                         2'b01: fill<=fill-1'b1;
@@ -144,13 +177,14 @@ module ds_axi_stream #(
                         remaining<=remaining-{29'd0,step};
                         if(remaining=={29'd0,step}) state<=Idle;
                     end
-                    if((received && (|rresp || rlast!=end_burst)) ||
-                       (request && mismatch)) state<=Failed;
+                    if(failed_rx || bad_command) state<=Failed;
                 end
                 // Preserve any stalled AR and drain already issued reads.
+                Drain: state<=Drain;
                 default: state<=Failed;
             endcase
             if(abort_stream && state!=Idle) state<=Failed;
+            else if(stop_issue && state!=Idle && state!=Failed) state<=Drain;
         end
     end
 endmodule

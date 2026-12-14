@@ -26,7 +26,7 @@ module axi_bridge_test;
     wire quiescent, mapped, running, cfg_error, cfg_ready;
     wire [39:0] base, length;
     ds_weight_map table_dut(.slot(weight_addr[47:40]),.*);
-    ds_axi_bridge dut(.*);
+    ds_axi_bridge dut(.stop_issue(1'b0),.*);
     task program_entry(input [87:0] entry);
         integer j;
         begin

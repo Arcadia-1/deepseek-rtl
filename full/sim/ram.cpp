@@ -43,7 +43,7 @@ int main(int argc,char **argv)try{
         if(v==MAP_FAILED)throw std::runtime_error("cannot allocate virtual DRAM");
         return (unsigned char*)v;
     };
-    unsigned char *ram=allocate(ramSize),*banks[80]={};
+    unsigned char *ram=allocate(ramSize),*banks[24]={};
     std::ifstream f(dir+"memory.txt");
     if(!f)throw std::runtime_error("missing memory.txt");
     std::string line;
@@ -89,7 +89,7 @@ int main(int argc,char **argv)try{
             if(addr<ramSize)cell=ram+addr;
             else {
                 unsigned bank=addr>>28;
-                if(bank<16 || bank>=80)throw std::runtime_error("bank outside model layout");
+                if(bank<16 || bank>=24)throw std::runtime_error("bank outside model layout");
                 if(!banks[bank])banks[bank]=allocate(1u<<28);
                 cell=banks[bank]+(addr&0xfffffff);
             }

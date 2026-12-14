@@ -58,7 +58,12 @@ module ds_soc #(
         .pcpi_wait(1'b0),
         .pcpi_ready(1'b0)
     );
-    wire io = cpu_valid && cpu_addr[31:30] == 2'b01;
+    wire mbusy, dbusy, mreq, dreq, dvalid, dfault;
+    // Fence the failing cycle as well as all later cycles. A posted AXI
+    // command is owned by the bridge and can still drain independently.
+    wire reject = dfault && !dbusy;
+    wire active = rst_n && !halted && !trap && !reject;
+    wire io = active && cpu_valid && cpu_addr[31:30] == 2'b01;
     wire [5:0] port = cpu_addr[7:2];
     wire wr = io && (|cpu_strb);
     wire rd = io && !(|cpu_strb);
@@ -67,9 +72,9 @@ module ds_soc #(
     ) cache (
         .clk(clk),
         .rst_n(rst_n),
-        .look_read(look_read),
+        .look_read(active && look_read),
         .look_index(look_addr[CacheBits+1:2]),
-        .cpu_valid(cpu_valid && cpu_addr[31:30] == 0),
+        .cpu_valid(active && cpu_valid && cpu_addr[31:30] == 0),
         .physical_word(ram_addr[34:2]),
         .strb(cpu_strb),
         .wdata(cpu_wdata),
@@ -97,7 +102,6 @@ module ds_soc #(
     logic is_shared;
     logic [31:0] head_word;
     logic [7:0] host_scale;
-    wire mbusy, dbusy, mreq, dreq, dvalid, dfault;
     wire [47:0] dma_addr, dense_addr;
     wire [3:0] mbytes;
     wire [5:0] dbytes;
@@ -108,8 +112,8 @@ module ds_soc #(
     wire free_bus = !mbusy && !dbusy;
     logic scalar_ack;
     logic [31:0] scalar_data;
-    wire scalar = cpu_valid && cpu_addr[31] && free_bus && !scalar_ack;
-    assign weight_valid = mreq || dreq || scalar;
+    wire scalar = active && cpu_valid && cpu_addr[31] && free_bus && !scalar_ack;
+    assign weight_valid = active && (mreq || dreq || scalar);
     assign weight_addr  = mbusy ? dma_addr : dbusy ? dense_addr : {page, cpu_addr[30:0]};
     ds_dense #(
         .Lanes(DenseLanes)
@@ -207,7 +211,7 @@ module ds_soc #(
             default: io_ready = free_bus;
         endcase
     end
-    assign ack = (io && io_ready) || scalar_ack || mem_ack;
+    assign ack = active && ((io && io_ready) || scalar_ack || mem_ack);
     assign cpu_rdata=cpu_addr[31] ? scalar_data : !io ? mem_data :
         port==ds_pkg::DenseResult ? dense_result : port==ds_pkg::ExpertId ? {alpha,7'b0,eid} :
         port==ds_pkg::MoeResult ? {16'd0,obf} : {26'd0,dfault,err};
@@ -237,7 +241,10 @@ module ds_soc #(
             head_word <= 0;
             host_scale <= 0;
             bank <= 0;
-        end else if (dfault && !dbusy) begin
+        end else if (halted) begin
+            // Preserve the original completion reason until soft or hard reset.
+            halted <= 1;
+        end else if (reject) begin
             // A rejected shape issues no memory access and no row response.
             // Terminate even if the driver is waiting for that first row.
             halted <= 1;

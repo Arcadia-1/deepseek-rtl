@@ -11,7 +11,7 @@ BUILD = ROOT / 'full/build'
 def inventory(modules, kind, path):
     mod = modules[kind]
     name = mod['attributes'].get('hdlname', kind)
-    if name in ('ds_sram_dp', 'ds_rom'):
+    if name in ('ds_sram_dp', 'ds_sram_sp', 'ds_rf', 'ds_rom'):
         params = mod['parameter_default_values']
         depth, width = int(params['Depth'], 2), int(params['Width'], 2)
         if len(mod['ports']['rd']['bits']) != width:
@@ -25,7 +25,9 @@ def inventory(modules, kind, path):
                 raise ValueError(f'{path}: ROM shape or coefficient overflow')
             digest = hashlib.sha256(data).hexdigest()
         yield dict(instance=path, wrapper=name, depth=depth, width=width,
-                   bits=width*depth, ports='1R' if file else '1R1W',
+                   bits=width*depth, ports={'ds_rom':'1R', 'ds_sram_sp':'1RW',
+                   'ds_rf':'RF 1R1W', 'ds_sram_dp':'1R1W'}[name],
+                   write_granularity=int(params['WordBits'], 2) if name=='ds_sram_sp' else (0 if file else width),
                    read_clocks=1, init_file=file, file_sha256=digest)
         return
     # The vendored CPU is independent of the application memory wrappers.
@@ -44,10 +46,16 @@ if __name__ == '__main__':
     rows = list(inventory(modules, top, top))
     if sum(row['wrapper'] == 'ds_rom' for row in rows) != 2:
         raise ValueError('expected both coefficient tables')
+    macros = [r for r in rows if r['wrapper'].startswith('ds_sram_')]
+    if len(macros)>12 or 2*sum(r['ports']=='1RW' for r in macros)<=len(macros):
+        raise ValueError('expected at most 12 SRAMs, predominantly 1RW')
+    banks = [r for r in macros if r['instance'].endswith('.vector_bank')]
+    if len(banks)!=4 or any((r['depth'],r['width'],r['write_granularity'])!=(1024,128,16) for r in banks):
+        raise ValueError('expected four masked vector banks')
     with (BUILD/'memories.csv').open('w') as f:
         writer = csv.DictWriter(f, fieldnames=rows[0], lineterminator='\n')
         writer.writeheader()
         writer.writerows(rows)
-    for kind in ('ds_sram_dp', 'ds_rom'):
+    for kind in ('ds_sram_dp', 'ds_sram_sp', 'ds_rf', 'ds_rom'):
         bits = [row['bits'] for row in rows if row['wrapper'] == kind]
         print(f'{kind}: {len(bits)} instances, {sum(bits):,} logical bits')

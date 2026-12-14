@@ -56,7 +56,8 @@ module ds_soc_axi #(
     assign halted = bad || (core_rst_n && core_halted);
     assign status=cfg_error ? 32'h306 : |fault ? (32'h300 | {29'b0,fault}) :
                   core_rst_n ? core_status : 32'd0;
-    assign token_valid = core_rst_n && core_valid && !bad;
+    wire issue = core_rst_n && !bad && !core_halted && !trap;
+    assign token_valid = issue && core_valid;
     // Synchronous reset input. Register distribution, including soft restart.
     always_ff @(posedge clk) core_rst_n <= rst_n && running && !bad && !clear;
 
@@ -103,13 +104,13 @@ module ds_soc_axi #(
     );
     ds_axi_bridge memory (
         .clk(clk),
-        .ram_valid(ram_valid && core_rst_n),
+        .ram_valid(ram_valid && issue),
         .ram_ready(ram_ready),
         .ram_addr(ram_addr),
         .ram_wdata(ram_wdata),
         .ram_strb(ram_strb),
         .ram_rdata(ram_rdata),
-        .weight_valid(weight_valid && core_rst_n),
+        .weight_valid(weight_valid && issue),
         .weight_ready(weight_ready),
         .weight_addr(weight_addr),
         .weight_data(weight_data),
@@ -117,6 +118,7 @@ module ds_soc_axi #(
         .rst_n(rst_n),
         .clear(clear),
         .quiescent(quiescent),
+        .stop_issue(!issue),
         .mapped(mapped),
         .base(base),
         .length(length),

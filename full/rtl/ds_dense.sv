@@ -66,24 +66,25 @@ module ds_dense #(
         else if(take) remaining<=remaining-35'(Lanes);
     end
 
-    // Independent synchronous SRAM banks. Prefetch only on acceptance.
+    // A push updates one 16-bit slice. Start prefetches column zero
+    // after the last push. Stalls repeat the current synchronous read.
     wire [14:BankBits] rd_col = take ? (last ? 0 : next_col[14:BankBits]) : col[14:BankBits];
     wire [16*Lanes-1:0] vec;
-    for (genvar b = 0; b < Lanes; b = b + 1) begin : bank
-        wire [15:0] q;
-        ds_sram_dp #(
-            .Width(16),
+    wire load_x = state==IDLE && push;
+    for (genvar b = 0; b < Groups; b = b + 1) begin : bank
+        wire write_bank = load_x && (int'(wr[BankBits-1:0]) >> 3)==b;
+        ds_sram_sp #(
+            .Width(128),
+            .WordBits(16),
             .Depth(32768/Lanes)
         ) vector_bank (
             .clk(clk),
-            .we (push && wr[BankBits-1:0] == b[BankBits-1:0]),
-            .wa (wr[14:BankBits]),
-            .wd (x),
-            .re (1'b1),
-            .ra (rd_col),
-            .rd (q)
+            .en (1'b1),
+            .mask(write_bank ? (8'b1 << wr[2:0]) : 8'd0),
+            .addr(write_bank ? wr[14:BankBits] : rd_col),
+            .wd ({8{x}}),
+            .rd (vec[128*b+:128])
         );
-        assign vec[16*b+:16] = q;
     end
 
     // One scale per 32x32 tile. Row zero of each tile fills the local
@@ -95,16 +96,16 @@ module ds_dense #(
     wire [7:0] cached_scale;
     wire fill = row[4:0] == 0;
     wire [7:0] scale = fill ? fetched_scale : cached_scale;
-    ds_sram_dp #(
+    wire write_scale = packed_scales ? take && fill && fp8 : state == SCALE && ready;
+    ds_sram_sp #(
         .Width(8),
         .Depth(1024)
     ) scale_bank (
         .clk(clk),
-        .we (packed_scales ? take && fill && fp8 : state == SCALE && ready),
-        .wa (col[14:5]),
+        .en (1'b1),
+        .mask(write_scale),
+        .addr(write_scale ? col[14:5] : rd_col[14:5]),
         .wd (packed_scales ? fetched_scale : data[7:0]),
-        .re (1'b1),
-        .ra (rd_col[14:5]),
         .rd (cached_scale)
     );
     always_ff @(posedge clk) begin
@@ -122,12 +123,34 @@ module ds_dense #(
     for (genvar i = 0; i < Lanes; i = i + 1) begin : lane
         // Each 8-element bank group supplies 1, 2, or 4 consecutive beats.
         wire active = lanes > i;
-        wire [BankBits-1:0] index = col[BankBits-1:0] + i[BankBits-1:0];
-        wire [15:0] a = vec[{index, 4'b0}+:16];
+        // The column advances by Lanes, Lanes/2 or Lanes/4.
+        // The upper half is FP8-only, and only the first quarter takes FP32.
+        wire [15:0] a;
         wire [7:0] code = data[8*i+:8];
-        wire [31:0] w = fmt == 1 ? {data[16*(i%(Lanes/2))+:16], 16'd0} : data[32*(i%(Lanes/4))+:32];
         wire [7:0] ma = {1'b1, a[6:0]};
-        wire [23:0] mb = fp8 ? {20'd0, |code[6:3], code[2:0]} : {1'b1, w[22:0]};
+        wire [3:0] sig8 = {|code[6:3], code[2:0]};
+        wire [31:23] w;
+        wire [31:0] product;
+        if (i < Lanes/4) begin : all_formats
+            wire [1:0] quarter = col[BankBits-1-:2];
+            assign a = vec[(quarter*(4*Lanes)+16*i)+:16];
+            wire [31:16] hi = fmt == 1 ? data[16*i+:16] : data[32*i+16+:16];
+            assign w = hi[31:23];
+            wire [15:0] low = fmt == 1 ? 16'd0 : data[32*i+:16];
+            wire [23:0] mb = fp8 ? {20'd0, sig8} : {1'b1, hi[22:16], low};
+            assign product = ma * mb;
+        end else if (i < Lanes/2) begin : short_formats
+            assign a = col[BankBits-1] ? vec[16*(i+Lanes/2)+:16] : vec[16*i+:16];
+            wire [31:16] hi = data[16*i+:16];
+            assign w = hi[31:23];
+            wire [7:0] mb = fp8 ? {4'd0, sig8} : {1'b1, hi[22:16]};
+            wire [15:0] short_product = ma * mb;
+            assign product = fp8 ? {16'd0, short_product} : {short_product, 16'd0};
+        end else begin : fp8_only
+            assign a = vec[16*i+:16];
+            assign w = 0;
+            assign product = ma * sig8;
+        end
         wire [10:0] ex = {3'b0, a[14:7]};
         wire [10:0] ew = code[6:3] == 0 ? 11'd1 : {7'd0, code[6:3]};
         wire signed [10:0] s = fp8 ? $signed(
@@ -145,7 +168,7 @@ module ds_dense #(
             (shift<0 ? {64'd0,prod}>>(-shift[4:0]) : {64'd0,prod}<<shift[6:0]);
         always_ff @(posedge clk) begin
             if (take) begin
-                prod  <= (active && nz) ? ma * mb : 32'd0;
+                prod  <= (active && nz) ? product : 32'd0;
                 shift <= s;
                 neg   <= a[15] ^ (fp8 ? code[7] : w[31]);
             end
@@ -200,7 +223,7 @@ module ds_dense #(
             pipe <= 0;
         end else begin
             pipe <= {pipe[Stages-2:0], take};
-            if (push) wr <= wr + 1'b1;
+            if (load_x) wr <= wr + 1'b1;
             if (pipe[Stages-1]) begin
                 acc <= total[95:0];
                 if (total[101:96] != {6{total[95]}}) fault <= 1;

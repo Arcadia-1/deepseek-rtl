@@ -40,16 +40,16 @@ module ds_cpu_cache #(
     // only after acknowledgement, so a failed write cannot create a valid line.
     wire [Width-1:0] fill = {(!store || (&strb)), tag, store ? wdata : ram_rdata};
     wire [IndexBits-1:0] dest = clearing ? sweep : index;
-    ds_sram_dp #(
+    wire write_line = clearing || commit;
+    ds_sram_sp #(
         .Width(Width),
         .Depth(1 << IndexBits)
     ) cache_lines (
         .clk(clk),
-        .we (rst_n && (clearing || commit)),
-        .wa (dest),
+        .en (rst_n && (write_line || look_read)),
+        .mask(write_line),
+        .addr(write_line ? dest : look_index),
         .wd (clearing ? {Width{1'b0}} : fill),
-        .re (look_read),
-        .ra (look_index),
         .rd (probe)
     );
     always_ff @(posedge clk) begin

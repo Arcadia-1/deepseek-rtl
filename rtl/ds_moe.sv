@@ -130,16 +130,15 @@ module ds_moe (
     wire write_y = rounded_valid && is_down;
     wire signed [63:0] combined = proj_bf + (expert == 0 ? 64'sd0 : y_reg);
     wire host_load = state == LOAD && in_valid;
-    ds_sram_dp #(
+    ds_sram_sp #(
         .Width(72),
         .Depth(640)
     ) inputs (
         .clk(clk),
-        .we (x_we || host_load),
-        .wa (x_we ? x_wa : beat),
+        .en (1'b1),
+        .mask(x_we || host_load),
+        .addr(x_we ? x_wa : host_load ? beat : next_addr),
         .wd (x_we ? x_wd : {in_scale, in_data}),
-        .re (1'b1),
-        .ra (next_addr),
         .rd (x_reg)
     );
     ds_sram_dp #(
@@ -154,16 +153,15 @@ module ds_moe (
         .ra (next_addr[8:0]),
         .rd (z_reg)
     );
-    ds_sram_dp #(
+    ds_sram_sp #(
         .Width(64),
         .Depth(5120)
     ) outputs (
         .clk(clk),
-        .we (write_y),
-        .wa (retired),
+        .en (1'b1),
+        .mask(write_y),
+        .addr(state == READ_Y ? row : retired),
         .wd (combined),
-        .re (1'b1),
-        .ra (state == READ_Y ? row : retired),
         .rd (y_reg)
     );
     ds_bf_round project_round (

@@ -28,7 +28,7 @@ module ds_bf_round (
             valid <= pipe[3];
         end
         sign_pipe <= {sign_pipe[2:0], number[63]};
-        if (take) mag <= number[63] ? -number : number;
+        if (take) mag <= number[63] ? ds_pkg::negate64(number) : number;
         if (pipe[0]) begin
             lead <= pos;
             aligned <= mag << (6'd63 - pos);
@@ -43,6 +43,6 @@ module ds_bf_round (
             delayed <= encoding;
         end
         if (pipe[3]) bf16 <= delayed;
-        if (pipe[3]) rounded <= sign_pipe[3] ? -$signed(restored) : $signed(restored);
+        if (pipe[3]) rounded <= sign_pipe[3] ? ds_pkg::negate64(restored) : restored;
     end
 endmodule

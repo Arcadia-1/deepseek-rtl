@@ -1,3 +1,5 @@
+> **Current ASIC workflow**  Use the [project overview](../README.md), [ICsprout55 flow](flow/README.md) and [boot protocol](hardware.md) for the revised source. Historical performance results and prebuilt files below refer to e9ef265 or earlier. Run simulation and verification on the shared host. FPGA results are outside current acceptance criteria.
+
 # DeepSeek-V4.1-Flash-1214　整模型文本推理工程
 
 [高速 AXI 顶层](rtl/ds_soc_burst.sv) · [核心](rtl/ds_soc.sv) · [RISC-V 推理固件](fw/main.c) · [稀疏索引](fw/index.h) · [接口与内存](hardware.md) · [验证记录](reports/README.md) · [模型资料](../docs/model-research.md)

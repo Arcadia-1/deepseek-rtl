@@ -6,7 +6,7 @@ JOBS ?= 4
 SIM := build/chip/Vds_chip
 
 .PHONY: all test lint smoke vectors regression checkpoint synth post prove verify rom
-all: test prove synth post
+all: test prove post
 verify: all checkpoint
 test: lint smoke regression
 

@@ -4,7 +4,7 @@
 module ds_axi_bridge (
     input logic clk,
     input logic rst_n,
-    input logic clear,
+    input logic clear, stop_issue,
     input logic mapped,
     input logic [39:0] base,
     input logic [39:0] length,
@@ -97,7 +97,7 @@ module ds_axi_bridge (
         end else
             case (state)
                 IDLE:
-                if (ram_valid || weight_valid) begin
+                if (!stop_issue && (ram_valid || weight_valid)) begin
                     weight <= choose_weight;
                     second <= 0;
                     if (choose_weight) begin
@@ -121,7 +121,8 @@ module ds_axi_bridge (
                         end else state <= AR;
                     end
                 end
-                XLATE: begin
+                XLATE: if (stop_issue) state <= IDLE;
+                else begin
                     addr <= base + aligned;
                     need_high <= split;
                     if (!mapped || count == 0 || count > 8 || end_byte > {1'b0, length}) begin
@@ -135,7 +136,7 @@ module ds_axi_bridge (
                     if (|m_axi_rresp) begin
                         fault <= 3;
                         state <= FAILED;
-                    end else if (need_high && !second) begin
+                    end else if (need_high && !second && !stop_issue) begin
                         lo <= m_axi_rdata;
                         second <= 1;
                         addr <= addr + 8;

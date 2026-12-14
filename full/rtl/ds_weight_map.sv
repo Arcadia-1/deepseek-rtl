@@ -27,7 +27,7 @@ module ds_weight_map (
         new_length!=0 && new_length[2:0]==0 && limit<=(41'd1<<40);
     assign cfg_ready = rst_n && !running && !cfg_error;
     wire write_entry = cfg_ready && cfg_valid && !cfg_run && count == 10 && legal;
-    ds_sram_dp #(
+    ds_rf #(
         .Width(80),
         .Depth(64)
     ) entries (

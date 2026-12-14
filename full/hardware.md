@@ -1,107 +1,66 @@
-# V4.1‑Flash‑1214 文本 SoC 接口与执行顺序
+# DeepSeek-V4.1-Flash-1214 compute subsystem
 
-## 分工
+[ds_soc](rtl/ds_soc.sv) integrates a PicoRV32 RV32IM core, [dense projection](rtl/ds_dense.sv), [expert DMA](rtl/ds_stream_dma.sv) and the [MoE engine](../rtl/ds_chip.sv) in a single clock domain. The host provides tokenization, image loading and ID decoding. System integration provides external memory, clocks, reset, controllers and PHYs. The 667-bit burst boundary connects to on-chip interconnect. See the [ASIC implementation guide](flow/README.md).
 
-```mermaid
-flowchart LR
-  Host["主机分词、加载镜像和解码"] --> RAM["程序、数据和缓存 RAM"]
-  CPU["PicoRV32 · RV32IM"] <--> RAM
-  CPU -->|MMIO| GEMV["稠密投影阵列"]
-  CPU -->|MMIO| DMA["专家权重地址生成"]
-  CPU -->|归一化后向量| MOE["MoE 引擎"]
-  W["48 个 safetensors 分片"] --> GEMV
-  W --> DMA
-  W -->|标量读| CPU
-  DMA -->|W1、W3、W2| MOE
-  MOE -->|BF16| CPU
-  GEMV -->|FP32| CPU
-  CPU -->|token_id| Host
-```
-
-[ds_soc.sv](rtl/ds_soc.sv) 将开源 RV32IM 指令核、[稠密引擎](rtl/ds_dense.sv)、[流式 DMA](rtl/ds_stream_dma.sv) 和 [ds_chip](../rtl/ds_chip.sv) 组合在一个时钟域。顶层需要预装外部内存，可选紧凑 AXI4-Lite 桥或独立 AXI4 突发读加 AXI4-Lite 系统口。系统集成方提供存储器控制器、物理接口、时钟与复位。没有片内封装 510 GB 权重或 DDR/HBM PHY。Verilator 参考系统通过 [ram.cpp](sim/ram.cpp) 提供两个存储器端口。仿真主机不计算模型层。
-
-指令核以软件浮点运行归一化、指数、Sinkhorn、旋转、索引评分及注意力归约。线性矩阵由专用引擎执行。发布版保留完整宽度和 40 层，单 batch、串行逐 token 预填充，末端用全词表贪心选择。目标是可审计的功能实现，吞吐率会受到有限的乘加并行度、软件浮点和工作 RAM 串行访问的限制。
-
-## 引脚约定
-
-| 接口 | 说明 |
-|---|---|
-| clk、rst_n | 上升沿有效，低电平同步复位，镜像加载完成后释放。启动时外部工作 RAM 清零。重新开始一条序列时重新置零并加载镜像。 |
-| ram_valid / ram_ready | 主存请求与应答。ram_addr 为 35 位字节地址，低两位为 0。ram_strb 为 4 位字节写使能，0 表示读。ram_wdata、ram_rdata 均为 32 位小端。 |
-| weight_valid / weight_ready | 只读权重端口，支持非对齐地址。weight_addr 高 8 位是从 1 开始的分片号，低 40 位是含文件头的绝对字节偏移。weight_data 的低位从该字节起取 weight_bytes 指定的 1、2、4、8 或 32 字节，小端，AXI 桥检查整个有效字节范围。未访问的高位被忽略。 |
-| token_valid / token_ready | 32 位 token_id，贪心输出，包括遇到的 EOS 1。反压期间保持。probe 测试固件借此端口输出诊断数值。 |
-| halted、status、trap | halted 置位后结束，status=0 成功。1 为提示/配置错误，2 为词表越界。0x100 或上 MoE 错误掩码，0x120 为稠密引擎范围错误，0x181 为专家请求次序错误，0x201 为索引数量异常。trap 为 CPU 异常。 |
-| progress | 位置左移 8 位，再加从 0 开始的层号。复位初值 0。 |
-
-以上为 `ds_soc` 的本地接口，单次只完成一个本地请求。`weight_span` 为当前矩阵流含本次的剩余有效字节数，0 表示标量或比例。ready 高的时钟沿同时返回读数据或接收写入。仿真回归对两条存储器总线和 token 接收都插入随机停顿。
-
-## 固件地址与打包
-
-[image.py](deploy/image.py) 按 ELF 程序头加载 PT_LOAD，按 [model.h](fw/model.h) 为 47,363 个矩阵位置写入双 64 位指针。每个位置为权重地址及比例地址，不使用的字段为零。由 48 个原始文件头核对模型所需的 93,378 个张量的名字、类型、形状、字节数和边界。原始分片由 [run.py](deploy/run.py) 在进入仿真前按固定 SHA-256 校验。镜像的 memory.txt 中 R 行为 RAM 起始字节地址和局部数据文件，W 行为逻辑分片号和只读文件路径。搬动原始权重后应重新生成镜像。
-
-| CPU 地址 | 含义 |
-|---|---|
-| 0x00010000 | ELF 入口。栈顶 0x03FFFFF0。0x03E00000 以上留给栈，链接脚本限制静态数据范围。 |
-| 0x04000000 | 权重描述符表。 |
-| 0x05100000 | 129,280 项压缩 token 查找表。 |
-| 0x05200000 | 两层 Engram 哈希乘数，随后是 48 个素数。 |
-| 0x05400000 | 词表投影的 FP32 输出，下一次生成时覆盖。 |
-| 0x05800000 | 提示长度、生成预算、隐藏宽度和 token IDs。 |
-| 0x10000000…0x1FFFFFFF | 256 MiB 窗口，寄存器 30 控制物理高 7 位。每个位置保留 4 KiB，前 512 个 float 为共享压缩 KV，其后 128 个 float 为索引键。切换窗口后才访问新位置。各源层区间分开，按需分配。 |
-| 0x20000000…0x3FFFFFFF | 普通 RoPE 与压缩 YaRN 两张表，只生成当前提示和生成预算所需长度。 |
-| 0x40000000 | MMIO，以下寄存器编号乘 4 为偏移。 |
-| 0x80000000…0xFFFFFFFF | 权重标量读窗口。寄存器 0 选择高 17 位。 |
-
-寄存器 1 写 token，2 写停机码，3 写进度。4 送稠密投影输入，5 启动，6 指定 K，7 指定行数和类型，8 阻塞读取 FP32 结果。9 发出 MoE 命令，10 写激活，11 启动一行门控 DMA，12 读取专家 ID 与系数，13 启动三矩阵传输，14 取 BF16 结果，15 取错误掩码。16 至 27 为六个 48 位基址，按低 32 位、高 16 位配对。28、29 为备用门控输入高位及比例，30 为缓存窗口选择。
-
-## 每个位置的计算
-
-1. 从发布版嵌入表读取 5,120 个 BF16 元素，复制为 4 路残差，初始 pre 为 [1,0,0,0]。第 1、14 层在子层入口用当前及最多三个历史压缩 ID 计算 2/3/4-gram 哈希，读取 24 个 Engram 向量并加门控值。
-2. 每个注意力/FFN 子层先使用上一子层的 pre 折叠残差。根据当前输入计算后继 pre、本子层 post 和 4×4 混合矩阵。交替执行 20 轮 Sinkhorn 行列处理。归一化后进入注意力或 MoE，出口按列重混残差。
-3. 注意力执行 1,280 维低秩查询、64 个 512 维头、尾部 64 维 RoPE、128 项滑动窗口。第 2、8、14 层各自以 2 个位置压缩一项，第 20 层以 1 个位置一项。其余压缩层复用最近的源。索引键在 KV 旋转前由 latent 投影得到，压缩 KV 用 16 项一组 E4M3 比例的 FP4，索引使用 32 项一组 UE8M0 比例的 FP4。
-4. 在 2、8、14、20、24、28、32、36 层更新索引。最多 512 项时可直接取全部。超过时用 32 个 128 维索引头按带权 ReLU 点积选 512 项。第 20 层另外保留 2,048 个 8 项候选块并强制保留最新块，后续索引层按此掩码评分。位置重排后，与滑窗及 attention sink 一起进行稳定 softmax。逆旋转后先分 8 组做输出投影，再映射到隐藏宽度。
-5. [MoE 前端](../docs/design.md) 正常采用定点门控。若输入绝对值达到 32 或门控前端越界，固件可用稠密矩阵引擎重新计算门控，并复用原始分数输入接口。每层 384 选 6，加 1 个共享专家。最后一层按最新 pre 折叠，执行 RMSNorm 和 129,280 行输出投影。非最后的提示位置省略未使用的 logits。生成时将新 ID 写回序列，直到 EOS 或达到预算。
-
-## 精度与未验证部分
-
-密集权重使用 F32、BF16 或 32×32 UE8M0 分块 E4M3FN。稠密引擎把乘积对齐至有符号 96 位、56 位小数，按行转 FP32。极小项下溢，非有限数与上溢置错。部分标量运算采用 FP32 软件例程、有限精度倒平方根和指数近似。注意力使用一次稳定归约，与官方 TileLang 分块顺序不同。稀疏索引同分时优先低位置。MoE 还具有独立的比例范围、舍入和查表近似。即使接入同一套权重，也可能与官方程序选择不同专家或生成不同 token。尚无全量误差或生成质量结论。
-
-## 芯片顶层和启动协议
-
-| 顶层 | 权重传输 | 系统侧 |
+| Top | Matrix access | System access |
 |---|---|---|
-| [ds_soc_axi](rtl/ds_soc_axi.sv) | 64 位 AXI4-Lite，每次一个事务 | CPU 与权重共享同一接口，轮流仲裁 |
-| [ds_soc_burst](rtl/ds_soc_burst.sv) | 独立的 256 位 AXI4 只读 INCR，默认 16 笔在途 | 64 位 AXI4-Lite 负责程序、工作 RAM、KV、标量和比例 |
-| [ds_soc](rtl/ds_soc.sv) | 直接暴露逻辑权重地址和 RAM 端口，默认 64 位权重 | 适合内核仿真，无物理转译桥 |
+| [ds_soc_burst](rtl/ds_soc_burst.sv) | Independent 256-bit read-only AXI4 INCR, 16 outstanding by default | 64-bit AXI4-Lite for CPU, RAM, KV, scales and scalar weights |
+| [ds_soc_axi](rtl/ds_soc_axi.sv) | Shared 64-bit AXI4-Lite, one transaction at a time | Fair arbitration with the CPU |
+| [ds_soc](rtl/ds_soc.sv) | Logical shard and offset, 64-bit default | Local RAM pins for core verification |
 
-两种 AXI 顶层均使用 40 位物理字节地址、小端序和共同的上升沿时钟。系统 RAM 在低 32 GiB。默认分片从 `0x0800000000` 起按 4 KiB 对齐排布，末端开区间为 `0x7ed00f6df0`。部署前校验文件长度和 SHA-256。处理器与外部加载器不能同时改写工作 RAM。
+## Boot and fault recovery
 
-1. 复位 AXI 从端并清空旧事务。`rst_n=0` 至少保持两个上升沿，低电平期间装载镜像。按 `axi.json` 的 `clear_before_load` 清零，每个 `segments` 文件从偏移 0 起装载 `bytes` 字节至 `addr`，保留 safetensors 文件头。等待写入和缓存同步完成。
-2. 释放同步复位。此时 CPU 仍停在复位状态。按 `map.cfg` 的文件顺序送出 `cfg_data[7:0]`，`cfg_valid && cfg_ready` 时接收一个字节。每条 11 字节，按大端发送 1 字节分片号、5 字节物理基址、5 字节长度。默认 48 条共 528 字节。[映射表](rtl/ds_weight_map.sv)支持 1…63，基址须为 32 字节对齐，长度为正且为 8 的倍数，末端不得超过 2⁴⁰。硬件检查每条范围，[加载器](deploy/physical.py)额外拒绝空表、重号和相互覆盖的区间。
-3. 最后一个字节握手后拉低 `cfg_valid`，在 `cfg_ready` 为高时脉冲 `cfg_run` 一拍。运行期间配置锁定。配置缺字节、空表或同时写入和启动均触发错误。分片布局变化只需重做数据和配置，模型形状或格式变化仍需检查固件和数据通路。
-4. 接收 `token_valid && token_ready` 的 ID。观察 `trap`、`halted`、`status` 和 `fault_irq`。`0x301` 分片或地址或宽度无效，`0x302` RAM 未对齐，`0x303` 读响应错误，`0x304` 写响应错误，`0x305` 非法桥状态，`0x306` 配表错误，`0x307` 突发读故障。发生错误的生成结果应丢弃。
-5. 停机或故障后拉高 `fault_clear`。桥保留已发出的地址并排空响应，空闲后清错、作废映射表、经寄存器复位核心。等 `cfg_ready` 恢复后撤销清除信号，重新初始化工作区并配表。清错不回滚已写入的数据。若下游永久不返回响应或 RLAST，需要系统超时和总线复位。
+Both AXI tops use 40-bit physical byte addresses, little-endian payloads and rising-edge handshakes. System RAM occupies the low 32 GiB. The default checkpoint starts at 0x0800000000 on 4 KiB boundaries and ends at exclusive address 0x7ed00f6df0.
 
-[AXI4-Lite 桥](rtl/ds_axi_bridge.sv) 的 AW/W 通道可独立握手。权重访问经同步查表，按 8 字节向下对齐，跨界时再读一次。读请求的最后一个有效字节也要在映射范围内。RAM 写选通由地址第 2 位选取高或低半字。单次对齐权重读即使没有外部等待也至少经过 IDLE、XLATE、AR、RX 和 ACK 五拍。
+1. Reset the AXI targets and discard stale transactions. Hold synchronous rst_n low for at least two rising edges. Clear the ranges in axi.json clear_before_load. Load the specified bytes of each segment from file offset zero to its addr, retaining safetensors headers. Complete writes and cache synchronization before release.
+2. Release reset. The CPU stays in reset during configuration. Stream map.cfg in file order, one byte on each cfg_valid && cfg_ready edge. Each big-endian record has a one-byte slot, five-byte base and five-byte length. The default map has 48 records and 528 bytes. The [map](rtl/ds_weight_map.sv) accepts slots 1–63, 32-byte-aligned bases above RAM, positive lengths divisible by eight, and exclusive ends up to 2⁴⁰. The [loader](deploy/physical.py) additionally rejects duplicate slots and overlaps.
+3. Deassert cfg_valid after the final byte. Pulse cfg_run for one clock while cfg_ready is high. The table locks for execution. A partial or empty table or simultaneous write and run causes a configuration error.
+4. Consume 32-bit token_id on token_valid && token_ready. Tokens remain stable under backpressure, including EOS ID 1. Diagnostic firmware also uses this port for raw values. Observe progress, trap, halted, status and fault_irq. Discard output from failed runs.
+5. A dense rejection or software stop blocks new RAM, weight and token requests, CPU acknowledgements and MMIO side effects. Preserve already presented AXI transfers and drain their responses. Hold fault_clear until cfg_ready returns. Restore working memory and reload the map. Clearing does not undo committed writes. Missing responses or RLAST require system-level timeout and coordinated reset.
 
-[突发读引擎](rtl/ds_axi_stream.sv) 使用单一有序 ID，外部互连须按序回复，支持窄传输。每笔最多 16 个 32 字节拍，在 512 字节边界处分割，因而不会越过 4 KiB 边界。末尾仅有 8、16 或 24 个映射字节时，发 1…3 个 8 字节窄拍。4 槽 FIFO 允许上游返回与下游消费重叠，拼接相邻拍形成 8 或 32 字节的非对齐逻辑响应。读返回错误、长度不符、流中地址不连续和映射越界都会触发故障。没有 AXI4 突发写、独立 KV DMA、跨时钟桥或存储 PHY。`Outstanding` 设定读并发深度，`CacheBits` 为 CPU 缓存索引位数。核心参数 `DenseLanes` 支持 8 和 32 两种配置，分别生成 64 和 256 位的本地权重数据口。顶层端口宽度与所选 AXI 协议绑定，不能只改阵列宽度。
+Progress is (position << 8) | layer with zero-based layers. A CPU exception raises trap. Status is zero on clean halt. Codes 1 and 2 indicate invalid prompt/configuration and vocabulary range. MoE uses 0x100 OR its error mask. Dense range or shape faults use 0x120, expert order uses 0x181 and index count uses 0x201. Codes 0x301–0x307 indicate invalid shard/range/width, unaligned RAM, read error, write error, illegal bridge state, invalid configuration and burst failure, respectively.
 
-[AXI 仿真器](sim/axi.cpp)和[核心仿真器](sim/ram.cpp)只提供存储器和接收端。`ds_sram_dp` 有独立写口和一拍同步读口，`ds_rom` 将两份非线性系数集中在一处。综合从仓库根目录运行以解析 ROM 路径。面向 ICsprout55 的硬宏替换及读写冲突语义核对见 [#13](https://github.com/Arcadia-1/deepseek-rtl/issues/13)。
+## Memory and register map
 
-## 数据通路和缓存
+[image.py](deploy/image.py) loads ELF PT_LOAD segments and writes 47,363 weight/scale pointer pairs according to [model.h](fw/model.h). Unused pointers are zero. It checks the names, types, shapes, sizes and ranges of 93,378 tensors against the shard headers. [run.py](deploy/run.py) checks the pinned file digests before deployment. In memory.txt, R specifies RAM address and local file, W specifies logical slot and read-only path. Regenerate images after moving the raw files.
 
-### 稠密投影
+| CPU address | Purpose |
+|---|---|
+| 0x00010000 | ELF entry. Stack top 0x03FFFFF0. Static data must fit below 0x03E00000. |
+| 0x04000000 | Weight descriptors |
+| 0x05100000 | 129,280 compressed token lookup entries |
+| 0x05200000 | Engram multipliers followed by 48 primes |
+| 0x05400000 | FP32 logits overwritten on the next generation step |
+| 0x05800000 | Prompt length, generation budget, hidden width and token IDs |
+| 0x10000000–0x1FFFFFFF | 256 MiB banked KV aperture |
+| 0x20000000–0x3FFFFFFF | RoPE and compressed YaRN tables for the requested positions |
+| 0x40000000 | MMIO base, register numbers multiplied by four |
+| 0x80000000–0xFFFFFFFF | Scalar weights with high 17 bits selected by register 0 |
 
-[ds_dense](rtl/ds_dense.sv) 将 BF16 输入交错写到 8 个 4,096×16 或 32 个 1,024×16 的同步存储体。紧凑版每拍最高 8 个 FP8、4 个 BF16 或 2 个 FP32 乘积，高速版对应 32、16、8 个。高速版在 K 为 256 倍数时一次读 8 个比例。每行只在权重请求被接受时推进列号。FP8 的每个 32×32 块只在首行读取一次比例，后续 31 行从本地 1,024×8 位比例缓存读取。新矩阵从第 0 行重新填充。
+Registers 1–3 write token, halt code and progress. Registers 4–8 push dense activations, start, set K, set rows/format and read the blocking FP32 result. Registers 9–15 issue MoE commands, push activation, start a gate row, read expert ID/alpha, start three-matrix DMA, read BF16 and read errors. Registers 16–27 specify six 48-bit base addresses as low 32 and high 16 bits. Registers 28 and 29 hold the alternate gate high word and scale. Register 30 selects the KV aperture bank.
 
-乘积、指数对齐、两两求和、四项和、八项和分级寄存。使用扩位有符号加法，按拍将结果加入 Q40.56 累加器，并在下一行前清空流水线。末拍被接受后，紧凑版和高速版分别有 5、7 级乘加流水要排空，另有绝对值、归一化和编码三个寄存阶段。输出反压期间保持。格式编码 0、1、2 分别代表 FP32、BF16、FP8，行数必须大于零，K 必须为 32 的倍数且在 32 至 32,768 之间。启动前必须写入恰好 K 个激活。无效配置不会发出权重读请求，SoC 以 0x120 结束。
+A full-width **512-byte slot** contains 256 bytes of packed KV E2M1 values, 32 bytes of E4M3 scales, 64 bytes of packed index keys and four UE8M0 scale bytes. Even elements occupy the low nibble. Each scale covers 16 KV or 32 index elements. Only 356 bytes are written. Each of four sources has 2²⁰ slots across two 256 MiB banks. Register 30 selects `16 + 2*source + (index >> 19)`. The window offset is `(index & 0x7ffff) << 9`. Rebuild firmware and initialize a fresh work area when changing layouts.
 
-### 专家权重 DMA
+## Interfaces and buffering
 
-[ds_stream_dma](rtl/ds_stream_dma.sv) 保持 MoE 核心原来的接收顺序。读取 64 位门控权重后依次交付 4 个 BF16 元素。路由专家每次读取 16 个 FP4 权重，64 位一次交付给 `ds_chip`，再分两拍送 8 路点积单元。共享专家一次读取 8 个 FP8 权重。只有接收端就绪才消耗下一组。K 为 256 的倍数时，每次读回 8 个连续比例供 256 个权重使用。其他有效宽度逐个读取比例，避免在张量末尾跨界。
+Local RAM uses a 35-bit, four-byte-aligned address and four byte strobes. Zero strobes mean read. Logical weight addresses concatenate an eight-bit one-based slot with a 40-bit byte offset including the header. Return the requested 1, 2, 4, 8 or 32 bytes in the low lanes. weight_span is the remaining matrix payload including this beat, or zero for scale and scalar reads. Ready completes the local request with data on the same edge.
 
-### 处理器工作 RAM
+The [Lite bridge](rtl/ds_axi_bridge.sv) handshakes AW and W independently. Aligned weight reads use IDLE, XLATE, AR, RX and ACK. Unaligned reads crossing an eight-byte boundary require two transactions. The bridge checks the entire requested range. RAM address bit 2 selects the half-word lane on the 64-bit bus.
 
-[ds_cpu_cache](rtl/ds_cpu_cache.sv) 提供 16 KiB 直映缓存，4,096 个单字条目，每项另存 21 位物理标记和有效位。PicoRV32 的预读地址仅用于访问同步阵列，正式请求必须同时匹配索引和 35 位物理地址的高位。切换 KV 缓存窗口不会误命中旧存储区。读缺失时回填，完整字写入采用写穿并分配，部分写入使对应条目失效。CPU 在外存应答后才能完成写操作。复位释放后依次清除有效位，最初 4,096 个周期阻塞 CPU 对 RAM 的访问。
+The [burst engine](rtl/ds_axi_stream.sv) uses one ordered ID. The fabric must support narrow transfers. Each burst ends within a 512-byte boundary and therefore within 4 KiB. A partial final word uses one to three eight-byte beats. The 32-beat FIFO includes two front words for unaligned assembly. Translation and bounds checking use separate cycles. Response errors, unexpected RLAST, noncontiguous requests and range violations cause faults. Outstanding sets read concurrency. CacheBits sets cache index width. DenseLanes supports 8 or 32 with corresponding 64- or 256-bit weight ports. There is no burst write path, independent KV DMA, asynchronous bridge or PHY.
 
-缓存仅适用于 CPU 独占的工作 RAM。权重总线和 MMIO 始终绕过缓存。加载系统须在复位期间完成初始化，运行中不可由其他总线设备改写工作 RAM。测试平台在第 0 层结束时只读观察已提交的 RAM，不需要调试版处理器或写回缓存刷新。
+The [CPU cache](rtl/ds_cpu_cache.sv) holds 4,096 direct-mapped four-byte lines, each with a 21-bit physical tag and valid bit. Lookahead probes a synchronous single-port array. Clear and commit take priority. A hit requires the real request and matching physical tag and index. Read misses fill the cache, full stores write through and allocate after acknowledgement, and partial stores invalidate. Startup clears one line per clock. MMIO and weights bypass the cache. No other bus agent may modify work RAM during execution.
+
+## Arithmetic and schedule
+
+1. Load 5,120 BF16 embedding values into four residual streams with initial pre weights [1,0,0,0]. Layers 1 and 14 hash 2/3/4-grams, retrieve 24 Engram vectors and add their gated contributions.
+2. Each attention or FFN sublayer collapses residuals with the preceding pre weights and computes the next pre, current post and 4×4 mixing matrix with 20 Sinkhorn iterations. Normalize, run the operator and remix the residual columns.
+3. Attention uses rank 1,280 queries, 64 heads of dimension 512, 64 rotary dimensions and a 128-position window. Layers 2, 8 and 14 compress pairs. Layer 20 compresses single positions. Other compressed layers reuse their source. Project index keys from the latent before rotating KV.
+4. Layers 2, 8, 14, 20, 24, 28, 32 and 36 update retrieval. Keep all entries up to 512. Above that, use 32 index heads of dimension 128 and weighted ReLU scores, preferring lower positions on ties. Layer 20 also retains 2,048 eight-entry candidate blocks including the latest. Later retrieval uses that mask. Combine ordered entries, local window and attention sink in stable softmax. Undo rotation and project in eight groups.
+5. The [MoE frontend](../docs/design.md) selects six of 384 routed experts plus a shared expert. Inputs with magnitude at least 32 or gate frontend overflow use a dense projection fallback. The final collapse, RMSNorm and 129,280-row head execute only when logits are needed. Greedy generation feeds back the selected ID until EOS or the length limit.
+
+Dense stores eight BF16 activations per masked 128-bit SRAM word. Compact uses one 4096 × 128 bank, burst uses four 1024 × 128 banks. They accept up to 8/4/2 or 32/16/8 FP8/BF16/FP32 weights per beat. Only the lower quarter requires full FP32 multiplication. The 1024 × 8 scale bank fills on the first row of each 32-row tile. Each 32×32 tile uses a UE8M0 scale for E4M3FN. Column counters advance on acceptance. Multiply, align, reduce and accumulate into Q40.56 before FP32 rounding. The pipeline drains in five or seven stages followed by absolute value, normalization and encoding. Format codes 0/1/2 are FP32/BF16/FP8. Require positive rows, K divisible by 32 in [32,32768] and exactly K pushes. Invalid shapes issue no weight request.
+
+[Expert DMA](rtl/ds_stream_dma.sv) sends four gate BF16 values per read, 16 packed FP4 routed weights or eight shared FP8 weights. A two-slot queue preserves payload and scale under backpressure. Each FP4 word takes two dot-product clocks. W1 and W3 alternate by row. W2 streams across rows with pauses for scale reads. K divisible by 256 permits eight scales per fetch. Other widths fetch one scale at a time.
+
+RV32IM uses software floating point for normalization, exponentials, Sinkhorn, rotation, index scoring and attention reductions. Fixed-point underflow, table approximations, rounding, limited scale ranges and differences from TileLang reduction order can change routing and token choices. Full-weight error and generation quality are still unmeasured.

@@ -1,4 +1,5 @@
 read_liberty $::env(CORNER).lib
+if {$::env(TOP) eq "ds_dense"} { read_liberty mem-$::env(CORNER).lib }
 read_verilog $::env(TOP).v
 link_design $::env(TOP)
 read_sdc block.sdc

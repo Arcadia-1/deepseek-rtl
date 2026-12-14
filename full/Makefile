@@ -1,13 +1,13 @@
 PYTHON ?= build/venv/bin/python
-MEM = ../rtl/ds_pkg.sv ../rtl/ds_sram_dp.sv
+MEM = ../rtl/ds_pkg.sv ../rtl/ds_sram_dp.sv ../rtl/ds_sram_sp.sv ../rtl/ds_rf.sv
 RTL = $(MEM) vendor/picorv32.v $(wildcard rtl/*.sv) $(filter-out $(MEM),$(wildcard ../rtl/*.sv))
 ROM = ../rtl/gate.hex ../rtl/silu.hex
 SIM = build/obj/Vds_soc
 AXI = build/axi/Vds_soc_axi
 VL = --x-initial unique --x-assign unique -Wno-TIMESCALEMOD -Wno-PINMISSING -Wno-DECLFILENAME
 .PHONY: all env lint smoke synth chip axi-synth bridge-test audit probe axi-probe index-test tp-test boot-test
-all: chip index-test smoke synth
-chip: lint build/release.elf cache-test dense-test bridge-test bridge-proof axi-synth
+all: chip index-test packed-test smoke
+chip: lint build/release.elf cache-test dense-test bridge-test bridge-proof
 .PHONY: bridge-proof
 bridge-proof: | build
 	yosys -ql build/axi-proof.log tests/axi_contract.ys
@@ -29,7 +29,7 @@ build/%.elf: fw/model.h fw/index.h fw/main.c fw/link.ld fw/compile.sh | build
 	PYTHON=$(PYTHON) sh fw/compile.sh $*
 $(SIM): $(RTL) $(ROM) sim/ram.cpp | build
 	verilator --cc --exe --build -j 4 -O3 $(VL) --top-module ds_soc -Mdir build/obj $(RTL) "$(CURDIR)/sim/ram.cpp" >build/cc.log 2>&1 || { tail -40 build/cc.log; exit 1; }
-$(AXI): $(RTL) $(ROM) sim/axi.cpp | build
+$(AXI): $(RTL) $(ROM) sim/axi.cpp tests/halt.hpp | build
 	verilator --cc --exe --build -j 4 -O3 $(VL) --top-module ds_soc_axi -Mdir build/axi $(RTL) "$(CURDIR)/sim/axi.cpp" >build/axi-cc.log 2>&1 || { tail -40 build/axi-cc.log; exit 1; }
 smoke: $(SIM) build/small.elf
 	$(PYTHON) tests/fixture.py
@@ -54,6 +54,12 @@ axi-probe: $(AXI) build/probe.elf audit
 	DS_TEST_RESTART=1 $(PYTHON) tests/probe.py --axi
 boot-test: axi-probe
 	$(PYTHON) tests/release_boot.py
+.PHONY: packed-test
+packed-test: | build
+	$(CC) -O2 -std=c11 -fno-builtin -ffp-contract=off tests/packed.c -o build/packed-test
+	build/packed-test
+	$(CC) -O2 -std=c11 -fno-builtin -ffp-contract=off -DREDUCED tests/packed.c -o build/packed-small
+	build/packed-small
 index-test: | build
 	$(CC) -O2 -std=c11 -fno-builtin tests/index.c -o build/index-test
 	build/index-test
@@ -76,15 +82,19 @@ layer0: $(AXI) build/symbols.elf audit
 	$(PYTHON) tests/layer0.py
 
 BURST = build/burst/Vds_soc_burst
-$(BURST): $(RTL) $(ROM) sim/axi.cpp | build
+$(BURST): $(RTL) $(ROM) sim/axi.cpp tests/halt.hpp | build
 	verilator --cc --exe --build -j 4 -O3 $(VL) -CFLAGS -DDS_BURST --top-module ds_soc_burst -Mdir build/burst $(RTL) "$(CURDIR)/sim/axi.cpp" >build/burst-cc.log 2>&1 || { tail -25 build/burst-cc.log; exit 1; }
+.PHONY: halt-test
+halt-test: $(AXI) $(BURST)
+	cd .. && full/$(AXI) --halt-test
+	cd .. && full/$(BURST) --halt-test
 .PHONY: burst-check
 burst-check: $(BURST) build/probe.elf build/moe-probe.elf build/symbols.elf audit
 	DS_TEST_RESTART=1 DS_BURST=1 $(PYTHON) tests/probe.py --axi
 	DS_BURST=1 $(PYTHON) tests/axi_moe.py
 	DS_BURST=1 $(PYTHON) tests/layer0.py
 
-.PHONY: structural burst-proof burst-synth style ecp5 ics55
+.PHONY: structural burst-proof burst-synth style ics55
 structural: | build
 	cd .. && yosys -ql full/build/structural.log full/flow/structural.ys
 	grep 'Found 0 SCCs' build/structural.log
@@ -97,29 +107,36 @@ burst-synth: | build
 	cat build/burst-stat.txt
 style:
 	verible-verilog-lint --ruleset=none --rules=always-comb,always-ff-non-blocking,case-missing-default,explicit-parameter-storage-type,forbid-defparam,generate-label,module-filename,no-tabs,no-trailing-spaces ../rtl/*.sv rtl/*.sv
-	verilator -Wall --lint-only --top-module ds_axi_stream rtl/ds_axi_stream.sv
+	verilator -Wall --lint-only --top-module ds_axi_stream $(MEM) rtl/ds_axi_stream.sv
 	verilator --lint-only $(VL) --top-module ds_soc_burst $(RTL)
-ecp5:
-	./flow/ecp5.sh
 ics55:
 	PYTHON="$(abspath $(PYTHON))" ./flow/block.sh
 
 .PHONY: burst-test dense-wide-test timing-500 ablation verify verify-real
 burst-test: | build
-	iverilog -g2012 -s stream_test -o build/stream rtl/ds_axi_stream.sv tests/stream.sv
+	iverilog -g2012 -s stream_test -o build/stream $(MEM) rtl/ds_axi_stream.sv tests/stream.sv
 	vvp build/stream
 build/dense-wide/Vds_dense: $(MEM) rtl/ds_dense.sv tests/dense.cpp | build
 	verilator -Wall --cc --exe --build -j 4 -O3 --top-module ds_dense -GLanes=32 -CFLAGS -DDS_WIDE -Mdir build/dense-wide $(MEM) rtl/ds_dense.sv "$(CURDIR)/tests/dense.cpp" >build/dense-wide-cc.log 2>&1 || { tail -40 build/dense-wide-cc.log; exit 1; }
 dense-wide-test: build/dense-wide/Vds_dense
 	$<
-timing-500: ics55
-	$(PYTHON) flow/timing.py --require 500
+.PHONY: timing-250 timing-dense
+timing-250 timing-500: ics55
+	$(PYTHON) flow/timing.py $(if $(DS_DENSE_MACROS),--dense) --require $(@:timing-%=%)
+timing-dense:
+	@test -n "$(DS_DENSE_MACROS)" || { echo "Set DS_DENSE_MACROS to the ICsprout55 SRAM bundle"; exit 1; }
+	$(MAKE) timing-250
 ablation: smoke
 	$(PYTHON) tests/ablation.py
-verify: all burst-synth dense-wide-test burst-test burst-proof structural style ablation
+verify: all halt-test dma-test dense-wide-test burst-test burst-proof structural style ablation
 	$(MAKE) -C .. PYTHON="$(abspath $(PYTHON))" all
 # Compact and burst use the same memory images. Do not overwrite a running test.
 verify-real:
 	$(MAKE) -C .. PYTHON="$(abspath $(PYTHON))" checkpoint
 	$(MAKE) boot-test axi-moe layer0
 	$(MAKE) burst-check
+
+.PHONY: dma-test
+dma-test: | build
+	iverilog -g2012 -s dma_test -o build/dma rtl/ds_stream_dma.sv tests/dma.sv
+	vvp build/dma

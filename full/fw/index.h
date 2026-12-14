@@ -1,9 +1,13 @@
-// Single-query sparse indexer. Each source owns a logical region of 2^20
-// slots. A slot holds the decoded KV and its index key, in separate fields.
-_Static_assert((D+ID)*sizeof(float)<=4096,"KV page layout");
-static volatile float *slot_at(int src,int index){
-    IO[30]=16+src*16+(index>>16);
-    return (volatile float*)(uintptr_t)(0x10000000u+((index&65535u)<<12));
+// Four sources, two 256 MiB banks per source. A 512-byte slot holds
+// 256+32 bytes of KV and 64+4 bytes of index data at full dimensions.
+enum { KV_WORDS=D/8+(D/16+3)/4, KEY_WORDS=ID/8+(ID/32+3)/4 };
+_Static_assert(D%16==0 && ID%32==0 && MAXLEN<=(1<<20),"KV dimensions");
+_Static_assert((KV_WORDS+KEY_WORDS)*sizeof(u32)<=512,"KV slot layout");
+static u32 slot_bank(int src,int index){return 16+src*2+(index>>19);}
+static u32 slot_offset(int index){return (index&0x7ffffu)<<9;}
+static volatile u32 *slot_at(int src,int index){
+    IO[30]=slot_bank(src,index);
+    return (volatile u32*)(uintptr_t)(0x10000000u+slot_offset(index));
 }
 
 static float iq[IH*ID],iw[IH],ik[ID],gather[KEEP][D];
@@ -38,12 +42,10 @@ static void write_cache(const Layer*l,int src,int index,int first_pos){
     linear(l->ik,tmp,ik,ID,D,BF16,1);
     norm(ik,ID,l->ikn);
     rotate(ik,ID,first_pos,1,0);
-    quant4(ik,ID,32);
     rotate(tmp,D,first_pos,1,0);
-    quant4(tmp,D,16);
-    volatile float*slot=slot_at(src,index);
-    for(int i=0;i<D;i++)slot[i]=tmp[i];
-    for(int i=0;i<ID;i++)slot[D+i]=ik[i];
+    volatile u32*slot=slot_at(src,index);
+    quant4(tmp,D,16,slot);
+    quant4(ik,ID,32,slot+KV_WORDS);
 }
 static void select_slots(const Layer*l,int layer,int src,int pos,int count){
     if(count<=KEEP){
@@ -53,15 +55,14 @@ static void select_slots(const Layer*l,int layer,int src,int pos,int count){
         float factor=invsqrt((float)(IH*ID));
         for(int h=0;h<IH;h++){
             rotate(iq+h*ID,ID,pos,1,0);
-            quant4(iq+h*ID,ID,32);
+            quant4(iq+h*ID,ID,32,0);
             iw[h]=bf(iw[h]*factor);
         }
         int np=0,nb=0;
         float peak=-1e30f;
         for(int i=0;i<count;i++){
             if(layer>20 && !candidate[i/BS])continue;
-            volatile float*slot=slot_at(src,i);
-            for(int j=0;j<ID;j++)ik[j]=slot[D+j];
+            unpack4(ik,ID,32,slot_at(src,i)+KV_WORDS);
             float score=0;
             for(int h=0;h<IH;h++){
                 float dot=0;
@@ -93,7 +94,6 @@ static void select_slots(const Layer*l,int layer,int src,int pos,int count){
     }
     int take=count<KEEP?count:KEEP;
     for(int j=0;j<take;j++){
-        volatile float*slot=slot_at(src,chosen[j]);
-        for(int d=0;d<D;d++)gather[j][d]=slot[d];
+        unpack4(gather[j],D,16,slot_at(src,chosen[j]));
     }
 }

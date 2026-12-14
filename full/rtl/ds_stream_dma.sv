@@ -35,7 +35,7 @@ module ds_stream_dma (
         SelectScale,
         Scale,
         Data,
-        DataOut
+        Drain
     } state_t;
     state_t state;
     logic [1:0] matrix;
@@ -48,16 +48,47 @@ module ds_stream_dma (
     wire [15:0] next_col = col + (shared ? 16'd8 : 16'd16);
     wire [47:0] next_scale = address + {44'd0, read_bytes};
     wire [15:0] left = width_k-col;
+    // The final projection is contiguous across all rows. Count its
+    // length while reading W3, adding one H-wide contribution per row.
+    logic [34:0] down_left;
+    wire [34:0] row_bytes = {19'd0, shared ? left : left>>1};
     assign stream_bytes=state==Gate ? {18'd0,h-col,1'b0} :
-        state==Data ? {19'd0,shared ? left : left>>1} : 0;
+        state==Data ? (matrix==2 ? down_left : row_bytes) : 0;
     assign busy = state != Idle;
-    assign request = state == Gate || state == Data || state == Scale;
-    assign send = state == GateOut || state == DataOut;
-    assign word = state == GateOut ? {saved_bias, 16'b0, payload[15:0]} : payload;
-    assign scale = scales[7:0];
+
+    // Two registered slots decouple requests from sink backpressure. Save
+    // the scale with each payload, including across a change of matrix.
+    logic [71:0] slots[0:1];
+    logic head, tail;
+    logic [1:0] count;
+    wire enqueue = state==Data && count<2 && ready;
+    wire dequeue = count!=0 && sink_ready;
+    assign request = state==Gate || (state==Data && count<2) || state==Scale;
+    assign send = state==GateOut || count!=0;
+    assign word = state==GateOut ? {saved_bias,16'b0,payload[15:0]} : slots[head][63:0];
+    assign scale = state==GateOut ? 8'd0 : slots[head][71:64];
+    always_ff @(posedge clk) begin
+        if (!rst_n) begin
+            head <= 0;
+            tail <= 0;
+            count <= 0;
+        end else begin
+            if (enqueue) begin
+                slots[tail] <= {scales[7:0],data};
+                tail <= !tail;
+            end
+            if (dequeue) head <= !head;
+            case ({enqueue,dequeue})
+                2'b10: count <= count+1'b1;
+                2'b01: count <= count-1'b1;
+                default: count <= count;
+            endcase
+        end
+    end
     always_ff @(posedge clk) begin
         if (!rst_n) begin
             state <= Idle;
+            down_left <= 0;
             row <= 0;
             col <= 0;
             matrix <= 0;
@@ -82,6 +113,7 @@ module ds_stream_dma (
                         saved_bias <= bias;
                         state <= Gate;
                     end else if (expert_start) begin
+                        down_left <= 0;
                         weight_ptr[0] <= w1;
                         weight_ptr[1] <= w3;
                         weight_ptr[2] <= w2;
@@ -121,14 +153,10 @@ module ds_stream_dma (
                     state <= Data;
                 end
                 Data:
-                if (ready) begin
-                    payload <= data;
+                if (enqueue) begin
                     weight_ptr[matrix] <= address + 8;
                     address <= address + 8;
-                    state <= DataOut;
-                end
-                DataOut:
-                if (sink_ready) begin
+                    if (matrix==2) down_left <= down_left-8;
                     col   <= next_col;
                     state <= Data;
                     if (next_col[4:0] == 0) begin
@@ -143,6 +171,7 @@ module ds_stream_dma (
                         else scale_base[matrix] <= scale_ptr[matrix];
                         if (matrix == 0) matrix <= 1;
                         else if (matrix == 1) begin
+                            down_left <= down_left + {19'd0,shared ? h : h>>1};
                             if (row + 1'b1 == f) begin
                                 matrix <= 2;
                                 row <= 0;
@@ -150,10 +179,11 @@ module ds_stream_dma (
                                 matrix <= 0;
                                 row <= row + 1'b1;
                             end
-                        end else if (row + 1'b1 == h) state <= Idle;
+                        end else if (row + 1'b1 == h) state <= Drain;
                         else row <= row + 1'b1;
                     end
                 end
+                Drain: if (count==1 && dequeue) state <= Idle;
                 default: state <= Idle;
             endcase
     end
