@@ -1,10 +1,23 @@
-# DeepSeek-V4.1-Flash-1214 文本推理 SoC
+# DeepSeek-V4.1-Flash-1214 推理芯片
+
+## 项目目标
+
+**用可综合的 SystemVerilog RTL 设计一颗能完整运行 DeepSeek 文本推理的芯片。** 本项目以 [DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/tree/1589ebaad349c28fa53ee02584ff0b48c1728522) 为目标模型，计划使用官方全量权重，在芯片上完成从读入提示词的 token ID 到逐个生成回答 token 的全过程。
+
+主机负责分词、加载固件和权重、将输出 ID 解码为文本。芯片上的专用电路和 RV32IM 处理器共同执行模型计算与生成循环，推理过程无需调用 GPU 或在线模型服务。
+
+## 主要功能
+
+- **读取模型权重**　通过 64 位 AXI4-Lite 接口访问外部存储器，按层读取官方 48 个权重分片中的矩阵和量化比例。
+- **执行全部 40 层计算**　完成词嵌入、归一化、Engram、残差混合和注意力计算，维护滑动窗口与压缩 KV 缓存，按需检索历史位置。
+- **执行混合专家推理**　每层从 384 个路由专家中选出 6 个，与 1 个共享专家共同计算。专用数据通路处理 FP4 和 FP8 权重及矩阵乘加。
+- **逐步生成回答**　先处理完整提示词，再从 129,280 个词表项中选出得分最高的 token，将它作为下一步输入，直到遇到结束标记或达到生成长度上限。
+
+## 当前进度
+
+[芯片顶层](full/rtl/ds_soc_axi.sv)已通过 FPGA 逻辑综合，[片上固件](full/fw/main.c)已在 RTL 仿真中运行。缩宽模型已跑完 40 层，真实权重测试覆盖首层查询投影和独立 MoE 引擎。**尚未用约 510 GB 的完整权重生成文本，也未完成芯片物理实现和时序签核。** 数值精度和测试范围见[验证报告](full/reports/README.md)。
 
 [芯片接口与存储器布局](full/hardware.md) · [部署](full/README.md) · [验证数据](full/reports/README.md) · [模型资料](docs/model-research.md) · [MoE 子系统](README-moe.md)
-
-本工程针对 [DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/tree/1589ebaad349c28fa53ee02584ff0b48c1728522) 的 40 层文本主干。芯片顶层为 [ds_soc_axi](full/rtl/ds_soc_axi.sv)，包含 RV32IM 处理器、稠密矩阵引擎、专家权重 DMA、384 选 6 的 MoE 和 64 位 AXI4-Lite 主接口。发布版 [裸机固件](full/fw/main.c) 在片上执行注意力、Engram、残差混合、稀疏索引和贪心生成。主机负责分词、预装程序与权重、接收和解码 token。
-
-**当前验证到 RTL 仿真与 FPGA 逻辑综合。** 已用随机权重跑过缩宽 40 层回归，用真实权重验证首层查询投影及独立 MoE 引擎。尚未用约 510 GB 的完整检查点生成文本，也未完成物理实现或时序签核。不同精度会造成数值差异，详见[两种参考计算的对比](full/reports/README.md)。
 
 ## 从源码构建
 
