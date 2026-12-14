@@ -25,7 +25,13 @@ def main(directory, top=None):
     excluded = forbidden.intersection(types)
     if excluded:
         raise ValueError(f'{top} mapped excluded cells {sorted(excluded)}')
-    if top in ('ds_dense', 'ds_axi_stream'):
+    if directory.name == 'ics55-logic-only':
+        if not (directory / f'{top}.ports.txt').read_text().strip():
+            raise ValueError('missing logic-only port inventory')
+        unknown = set(types) - library - {'$scopeinfo'}
+        if unknown:
+            raise ValueError(f'unexpected cells after logic-only mapping: {unknown}')
+    elif top in ('ds_dense', 'ds_axi_stream'):
         views = [cells(directory / f'{top}-mem-{corner}.lib') for corner in ('ss','tt','ff')]
         if any(library.intersection(view) for view in views):
             raise ValueError('provide memory-only views distinct from the standard cells')
