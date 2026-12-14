@@ -1,0 +1,3 @@
+Mathematical MoE, greedy [38, 42] relative L2 [0.0028329  0.05861898]
+Hardware MoE spec, greedy [38, 42] RTL [38, 42] relative L2 [2.74765588e-08 2.76781287e-08]
+PASS 40 layers x 3 positions, stalled buses, random reduced weights, 128 logits

@@ -1,0 +1,2 @@
+PASS identity: 384->6+1, 32 rows = 1.875, 20261 cycles
+tests/smoke.sv:63: $finish called at 202610000 (1ps)

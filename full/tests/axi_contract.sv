@@ -1,0 +1,42 @@
+// Safety under arbitrary bus stalls and responses. No fairness assumptions.
+module axi_contract(input wire clk,
+    input wire ram_valid, weight_valid,
+    input wire [34:0] ram_addr, input wire [31:0] ram_wdata, input wire [3:0] ram_strb,
+    input wire [47:0] weight_addr, input wire [3:0] weight_bytes,
+    input wire m_axi_arready,m_axi_awready,m_axi_wready,m_axi_rvalid,m_axi_bvalid,
+    input wire [1:0] m_axi_rresp,m_axi_bresp,input wire [63:0] m_axi_rdata);
+    reg resetn=0;
+    wire [39:0] m_axi_awaddr,m_axi_araddr;
+    wire [2:0] m_axi_awprot,m_axi_arprot,fault;
+    wire m_axi_awvalid,m_axi_wvalid,m_axi_bready,m_axi_arvalid,m_axi_rready;
+    wire [63:0] m_axi_wdata,weight_data;
+    wire [7:0] m_axi_wstrb;
+    wire ram_ready,weight_ready;
+    wire [31:0] ram_rdata;
+    ds_axi_bridge dut(.*);
+    reg prev=0;
+    always @(posedge clk) begin
+        resetn<=1; prev<=resetn;
+        if(resetn) begin
+            assert(!(weight_ready && ram_ready));
+            assert(!m_axi_arvalid || m_axi_araddr[2:0]==0);
+            assert(!m_axi_awvalid || (m_axi_awaddr[2:0]==0 && m_axi_awaddr[39:35]==0));
+            assert(!m_axi_wvalid || ((|m_axi_wstrb[7:4]) ^ (|m_axi_wstrb[3:0])));
+            assert(!(m_axi_arvalid && (m_axi_awvalid || m_axi_wvalid)));
+            if(fault) assert(!(m_axi_arvalid || m_axi_awvalid || m_axi_wvalid ||
+                               m_axi_rready || m_axi_bready || weight_ready || ram_ready));
+        end
+        if(prev) begin
+            if($past(m_axi_arvalid && !m_axi_arready))
+                assert(m_axi_arvalid && $stable(m_axi_araddr));
+            if($past(m_axi_awvalid && !m_axi_awready))
+                assert(m_axi_awvalid && $stable(m_axi_awaddr));
+            if($past(m_axi_wvalid && !m_axi_wready))
+                assert(m_axi_wvalid && $stable(m_axi_wdata) && $stable(m_axi_wstrb));
+            if($past(|fault)) assert($stable(fault));
+            if($past(m_axi_rvalid && m_axi_rready && |m_axi_rresp))assert(fault==3);
+            if($past(m_axi_bvalid && m_axi_bready && |m_axi_bresp))assert(fault==4);
+            if($past(ram_ready || weight_ready))assert(!ram_ready && !weight_ready);
+        end
+    end
+endmodule

@@ -1,0 +1,34 @@
++ curl -fL --retry 5 -C - -o <full>/build/clean-audit/metadata/tokenizer.json.part https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/resolve/1589ebaad349c28fa53ee02584ff0b48c1728522/tokenizer.json
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0
+100   318  100   318    0     0   1894      0 --:--:-- --:--:-- --:--:--  1904
+
+100 6218k  100 6218k    0     0  19.0M      0 --:--:-- --:--:-- --:--:-- 19.0M
+verified tokenizer.json
++ curl -fL --retry 5 -C - -o <full>/build/clean-audit/metadata/tokenizer_config.json.part https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/resolve/1589ebaad349c28fa53ee02584ff0b48c1728522/tokenizer_config.json
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0
+100   332  100   332    0     0   2332      0 --:--:-- --:--:-- --:--:--  2338
+
+100   801  100   801    0     0   4177      0 --:--:-- --:--:-- --:--:--  4177
+verified tokenizer_config.json
++ curl -fL --retry 5 -C - -o <full>/build/clean-audit/metadata/model.safetensors.index.json.part https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/resolve/1589ebaad349c28fa53ee02584ff0b48c1728522/model.safetensors.index.json
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0
+100   346  100   346    0     0   2381      0 --:--:-- --:--:-- --:--:--  2386
+
+100 7295k  100 7295k    0     0  17.7M      0 --:--:-- --:--:-- --:--:-- 17.7M
+100 7295k  100 7295k    0     0  17.7M      0 --:--:-- --:--:-- --:--:--     0
+verified model.safetensors.index.json
++ make PYTHON=<full>/build/venv/bin/python build/release.elf
+make: `build/release.elf' is up to date.
++ <full>/build/venv/bin/python <full>/deploy/image.py --raw <full>/build/clean-audit/metadata --headers <full>/build/clean-audit/headers --out <full>/build/clean-audit/audit --prompt 上海在哪里？ --new 1
+validated 93378 required tensors in 48 shards
+40 layers, 47363 descriptors, token map 129280 -> 99092 prompt [0, 128803, 7241, 36813, 1148, 128804, 128822]
+HEADER AUDIT ONLY. No runnable memory manifest emitted.

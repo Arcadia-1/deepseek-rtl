@@ -1,0 +1,9 @@
++ /opt/homebrew/opt/python@3.14/bin/python3.14 <full>/vendor/deepseek/inference/convert.py --hf-ckpt-path <tmp>/raw --save-path <tmp>/tp8-g76gmpg5 --model-parallel 8 --expert-dtype fp4 --tokenizer-path <tmp>/raw
+n_experts=8 mtp_n_experts=8
+
+  0%|          | 0/1 [00:00<?, ?it/s]
+100%|██████████| 1/1 [00:00<00:00, 147.54it/s]
+
+  0%|          | 0/8 [00:00<?, ?it/s]
+100%|██████████| 8/8 [00:00<00:00, 297.78it/s]
+PASS CPU converter: 8 rank files, real wq_a and scales, synthetic splits, FP4 ownership and Engram padding

@@ -1,0 +1,7 @@
+pos=0 layer=0 cycles=6 reads=0
+pos=0 layer=39 cycles=112055935 reads=1341745
+pos=1 layer=0 cycles=114708446 reads=1369416
+pos=1 layer=39 cycles=230881758 reads=2719833
+pos=2 layer=0 cycles=233688414 reads=2749584
+pos=2 layer=39 cycles=348598453 reads=4096737
+cycles=351398840 reads=4126456 layers=120 tokens=2 halt=1 status=0 trap=0

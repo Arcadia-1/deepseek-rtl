@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DeepSeek-V4.1-Flash-1214 · MoE 验证记录</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f5f7;color:#142f40;font:16px/1.65 system-ui,sans-serif}main{max-width:1080px;margin:auto;padding:40px 22px}
+header{border-top:5px solid #127269;padding-top:18px}h1{margin:6px 0 12px;line-height:1.24;font-size:clamp(26px,4vw,40px);letter-spacing:-.03em}h2{margin:0 0 10px;font-size:21px}
+p{margin:8px 0 16px}small,header div{color:#3c6470}header div{letter-spacing:.06em;font-weight:650;font-size:14px}section{background:white;border:1px solid #dae3e8;border-radius:10px;padding:22px;margin-top:18px}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}.stats b{display:block;font-size:25px;color:#006c62}small{font-size:14px}
+b,td{font-variant-numeric:tabular-nums}#map{display:grid;grid-template-columns:repeat(32,minmax(0,1fr));gap:3px;margin:14px 0}
+#map button{aspect-ratio:1;border:0;padding:0;border-radius:2px;cursor:pointer;min-width:0}#map button[aria-pressed=true]{outline:2px solid #152a43;outline-offset:1px}
+.flex{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px}input,button{font:inherit;color:inherit;border:1px solid #bfcbd0;background:#fff;padding:4px 10px;border-radius:5px;cursor:pointer}input{width:80px}button:hover{background:#e9eff1}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;font-size:14px}td,th{text-align:right;padding:6px 10px;white-space:nowrap;border-bottom:1px solid #e4e8ef}th{background:#f3f5f7}td:first-child,th:first-child{text-align:left}tr.diff td:last-child{color:#a03b0d;font-weight:650}#tab{max-height:340px;overflow:auto;margin-top:14px}thead{position:sticky;top:0}
+@media(max-width:680px){.stats{grid-template-columns:1fr 1fr}#map{grid-template-columns:repeat(16,minmax(0,1fr))}main{padding:16px 10px}section{padding:14px}}
+</style>
+<main>
+<header><div>2026-12-14　/　DEEPSEEK-V4.1-FLASH-1214</div>
+<h1>第 0 层 MoE 的 5,120 个输出</h1>
+<p>固定种子的 BF16 合成输入，配合官方第 0 层的门控和专家权重。下方的误差比较针对这一次前馈计算。</p></header>
+<section class="stats">
+<div><small>RTL 与定点参考不符</small><b>0 / 5,120</b></div>
+<div><small>与浮点参考同值</small><b>@matched@ / 5,120</b></div>
+<div><small>BF16 相对 L2 误差</small><b>@rel@</b></div>
+<div><small>无停顿仿真周期</small><b>@cycles@</b></div></section>
+<section><h2>从门控到专家输出</h2>
+<p>BF16 门控点积 → 384 选 6 → E4M3FN × E2M1 投影 → 限幅 SwiGLU → W2 → 加上 FP8 共享专家</p>
+<small>路由请求顺序　@ids@　+　共享专家。选中集合与未舍入的门控参考一致。</small></section>
+<section><h2>误差分布</h2><small>每格对应连续 32 个输出。从左到右、从上到下排列。灰色表示完全相同，橙色越深表示块内最大绝对误差越大，最高为 @maximum@。选择方格查看逐项结果。</small>
+<div id="map"></div>
+<div class="flex"><b id="range"></b><div><label>分块 <input id="num" type="number" min="0" max="159" value="0"></label> <button id="worst">到最大误差处</button></div></div>
+<div id="tab"><table><thead><tr><th>输出行</th><th>RTL BF16</th><th>参考 BF16</th><th>差值</th></tr></thead><tbody id="body"></tbody></table></div>
+</section>
+<section><h2>如何读这份结果</h2>
+<p>逐位检查使用按硬件舍入规则编写的 NumPy 模型。上图的浮点参考另用连续激活函数、未取整的路由系数和高精度分块求和，再按 BF16 输出。参考没有调用官方 GPU 内核。</p>
+<small>本次测试未覆盖注意力、Engram、跨层残差、整模型解码或实际外存延迟。周期数不能推算整模型吞吐量。</small></section>
+</main>
+<script>
+const rows=@data@;
+const get=id=>document.getElementById(id);
+const peaks=Array.from({length:160},(_,i)=>Math.max(...rows.slice(i*32,i*32+32).map(r=>Math.abs(r[2]))));
+const max=Math.max(...peaks);
+function show(index){
+ const i=Math.max(0,Math.min(159,Math.trunc(index)||0));
+ get('num').value=i;
+ const start=32*i;
+ const items=rows.slice(start,start+32);
+ get('range').textContent='第 '+start+'–'+(start+31)+' 行　·　'+items.filter(r=>r[2]!==0).length+' 项有差异';
+ get('body').innerHTML=items.map((r,j)=>'<tr class="'+(r[2]?'diff':'')+'"><td>'+(start+j)+'</td>'+r.map(x=>'<td>'+x+'</td>').join('')+'</tr>').join('');
+ Array.from(get('map').children).forEach((b,j)=>b.setAttribute('aria-pressed',String(j===i)));
+ get('tab').scrollTop=0;
+}
+peaks.forEach((v,i)=>{
+ const b=document.createElement('button');
+ b.title='块 '+i+' · 最大绝对误差 '+v;
+ b.setAttribute('aria-label',b.title);
+ b.style.background=v?'rgba(196,76,16,'+(.23+.77*Math.sqrt(v/max))+')':'#e2e9ed';
+ b.onclick=()=>show(i);
+ get('map').appendChild(b);
+});
+get('num').onchange=e=>show(e.target.value);
+get('worst').onclick=()=>{show(peaks.indexOf(max));const j=rows.findIndex(r=>Math.abs(r[2])===max);get('body').children[j%32].scrollIntoView({block:'nearest'})};
+show(peaks.indexOf(max));
+</script></html>

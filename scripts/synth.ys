@@ -1,0 +1,9 @@
+read_verilog -sv rtl/ds_bf_round.sv rtl/ds_dot8.sv rtl/ds_swiglu.sv rtl/ds_quant.sv rtl/ds_moe.sv rtl/ds_chip.sv
+hierarchy -check -top ds_chip
+proc
+opt_clean
+check -assert
+synth_xilinx -family xc7 -top ds_chip -flatten -noiopad -noclkbuf
+check -assert
+tee -o build/stat.txt stat -tech xilinx
+write_verilog -noattr build/ds_chip_xc7.v

@@ -1,0 +1,112 @@
+// Directed AXI handshakes, including independent AW/W stalls and split reads.
+`timescale 1ns/1ps
+module axi_bridge_test;
+    reg clk=0, resetn=0, ram_valid=0, weight_valid=0;
+    always #5 clk=~clk;
+    reg [34:0] ram_addr;
+    reg [31:0] ram_wdata;
+    reg [3:0] ram_strb;
+    reg [47:0] weight_addr;
+    reg [3:0] weight_bytes=8;
+    wire ram_ready, weight_ready;
+    wire [31:0] ram_rdata;
+    wire [63:0] weight_data;
+    wire [2:0] fault;
+    wire [39:0] m_axi_awaddr,m_axi_araddr;
+    wire [2:0] m_axi_awprot,m_axi_arprot;
+    wire m_axi_awvalid,m_axi_wvalid,m_axi_bready,m_axi_arvalid,m_axi_rready;
+    wire [63:0] m_axi_wdata;
+    wire [7:0] m_axi_wstrb;
+    reg m_axi_awready=0,m_axi_wready=0,m_axi_bvalid=0,m_axi_arready=0,m_axi_rvalid=0;
+    reg [1:0] m_axi_bresp=0,m_axi_rresp=0;
+    reg [63:0] m_axi_rdata;
+    ds_axi_bridge dut(.*);
+    task tick;
+        @(negedge clk);
+    endtask
+    task reset_bus;
+        begin
+            ram_valid=0; weight_valid=0; resetn=0; tick(); tick();
+            resetn=1; tick();
+            if(fault!==0 || m_axi_arvalid || m_axi_awvalid || m_axi_wvalid)$fatal(1,"reset");
+        end
+    endtask
+    task read_beat(input [39:0] addr,input [63:0] data,input [1:0] resp);
+        begin
+            repeat(3) begin
+                if(!m_axi_arvalid || m_axi_araddr!==addr || m_axi_arprot!==0)$fatal(1,"AR %h expected %h",m_axi_araddr,addr);
+                tick();
+            end
+            m_axi_arready=1; tick(); m_axi_arready=0;
+            repeat(2) begin
+                if(!m_axi_rready || m_axi_arvalid)$fatal(1,"RX");
+                tick();
+            end
+            m_axi_rdata=data; m_axi_rresp=resp; m_axi_rvalid=1;
+            tick(); m_axi_rvalid=0;
+        end
+    endtask
+    task store(input [34:0] addr,input [3:0] mask,input integer data_first,input [1:0] resp);
+        begin
+            ram_valid=1; ram_addr=addr; ram_strb=mask; ram_wdata=32'h12345678; tick();
+            if(!m_axi_awvalid || !m_axi_wvalid || m_axi_awprot!==0)$fatal(1,"AW/W");
+            m_axi_awready=!data_first; m_axi_wready=data_first[0]; tick();
+            repeat(3) begin
+                if(m_axi_awvalid!==data_first[0] || m_axi_wvalid!==!data_first ||
+                   m_axi_wdata!==64'h1234567812345678 || m_axi_wstrb!==(addr[2]?{mask,4'b0}:{4'b0,mask}) ||
+                   m_axi_awaddr!=={5'b0,addr[34:3],3'b0} || ram_ready)$fatal(1,"stall");
+                tick();
+            end
+            m_axi_awready=1; m_axi_wready=1; tick();
+            m_axi_awready=0; m_axi_wready=0;
+            if(!m_axi_bready || ram_ready)$fatal(1,"premature completion");
+            m_axi_bresp=resp; m_axi_bvalid=1; tick(); m_axi_bvalid=0;
+            if(resp==0 && !ram_ready)$fatal(1,"B");
+            if(resp!=0 && (ram_ready || fault!==4))$fatal(1,"BRESP");
+            ram_valid=0; tick();
+        end
+    endtask
+    integer i;
+    localparam [39:0] BASE=40'h0800000000, END48=40'h7ed00f6df0;
+    initial begin
+        reset_bus();
+        for(i=0;i<8;i=i+1)begin
+            weight_valid=1; weight_addr={8'd1,40'hff8}+i; tick();
+            read_beat(BASE+'hff8,64'h0706050403020100,0);
+            if(i!=0)read_beat(BASE+'h1000,64'h0f0e0d0c0b0a0908,0);
+            if(!weight_ready || weight_data!==64'(128'h0f0e0d0c0b0a09080706050403020100>>(8*i)))$fatal(1,"shift");
+            weight_valid=0; tick();
+        end
+        // A scalar or narrow read at the end of a page needs no second transaction.
+        weight_bytes=4; weight_valid=1; weight_addr={8'd1,40'hffc}; tick();
+        read_beat(BASE+'hff8,64'h0807060504030201,0);
+        if(!weight_ready || weight_data[31:0]!==32'h08070605)$fatal(1,"narrow read");
+        weight_valid=0; weight_bytes=8; tick();
+        // Both clients contending. RAM must win after a weight read.
+        weight_valid=1; weight_addr={8'd48,40'd101537926639};
+        ram_valid=1; ram_addr=35'h400000004; ram_strb=0; tick();
+        read_beat(40'h0400000000,64'hdecafbad12345678,0);
+        if(!ram_ready || weight_ready || ram_rdata!==32'hdecafbad)$fatal(1,"RAM arbitration");
+        tick(); tick();
+        read_beat(END48-8,64'hfa00000000000000,0);
+        if(!weight_ready || ram_ready || weight_data!==64'hfa)$fatal(1,"EOF arbitration");
+        weight_valid=0; ram_valid=0; tick();
+        for(i=1;i<16;i=i+1)begin
+            store(35'h1f08,i[3:0],i%2,0);
+            store(35'h1f0c,i[3:0],1-i%2,0);
+        end
+        store(35'h1234,15,1,2);
+        reset_bus(); ram_valid=1; ram_strb=0; ram_addr=0; tick();
+        read_beat(0,0,3);
+        if(fault!==3 || ram_ready)$fatal(1,"RRESP");
+        reset_bus(); weight_valid=1; weight_addr={8'd48,40'd101537926640}; tick();
+        if(fault!==1 || m_axi_arvalid)$fatal(1,"range");
+        reset_bus(); weight_valid=1; weight_addr={8'd49,40'd0}; tick();
+        if(fault!==1 || m_axi_arvalid)$fatal(1,"bad shard");
+        reset_bus(); ram_valid=1; ram_addr=1; tick();
+        if(fault!==2 || m_axi_arvalid)$fatal(1,"alignment");
+        $display("PASS AXI4-Lite offsets=8 page split EOF arbitration writes=30 AW/W stalls RRESP BRESP address faults reset");
+        $finish;
+    end
+    initial #50000 $fatal(1,"timeout");
+endmodule
