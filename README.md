@@ -1,60 +1,53 @@
-# DeepSeek-V4.1-Flash-1214 inference ASIC
+# DeepSeek-V4.1-Flash-1214 Inference ASIC (`deepseek-rtl`)
 
-## Goal
+Synthesizable SystemVerilog compute subsystem and RV32IM firmware for single-sequence text inference of the pinned [DeepSeek-V4.1-Flash-1214 checkpoint](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/tree/1589ebaad349c28fa53ee02584ff0b48c1728522) (`H = 5,120`, `F = 2,304`, 40 decoder layers, 6-of-384 routed experts + 1 shared expert, 129,280 vocab, greedy decode).
 
-Build a synthesizable SystemVerilog compute subsystem that can run complete, single-sequence text inference with the official [DeepSeek-V4.1-Flash-1214 checkpoint](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/tree/1589ebaad349c28fa53ee02584ff0b48c1728522). The host tokenizes the prompt, loads firmware and weights and decodes output IDs. The hardware and its RV32IM firmware perform the model computation and greedy generation loop.
+- **Target process:** ICsprout55 v2 (55 nm ASIC) — 100 MHz baseline, 250 MHz slow-corner milestone, 500 MHz stretch test.
+- **Boundary:** Compute subsystem only; host handles tokenization and weight/firmware loading. Physical SRAM macros, memory controller/PHY, clock/reset integration, IO, and physical signoff are external. Vision and DSpark are out of scope.
 
-**The target process is ICsprout55 v2, 55 nm.** The project has no verified full-chip frequency or full-checkpoint generation result yet. The next timing milestone is 250 MHz at the slow corner, with a 100 MHz baseline and a separate 500 MHz stretch test.
+## Architecture & Repository Layout
 
-## What runs on the chip
+| Path | Role |
+|---|---|
+| `rtl/` | Standalone MoE expert engine (`ds_chip`, `ds_moe`, `ds_dot8`, `ds_swiglu`, `ds_quant`, `ds_bf_round`) and shared SRAM/RF/ROM wrappers |
+| `full/rtl/` | Full SoC tops (`ds_soc_burst` with 256-bit AXI4 read + 64-bit AXI4-Lite; compact `ds_soc_axi`), `ds_dense`, `ds_axi_stream`, `ds_axi_bridge`, `ds_cpu_cache`, `ds_weight_map` |
+| `full/fw/` | Freestanding RV32IM firmware (`main.c`, `model.h`, `index.h`, `link.ld`) scheduling 40 layers, packed FP4 KV cache, attention, and greedy generation |
+| `full/sim/` | Verilator C++ SoC harnesses (`axi.cpp`, `ram.cpp`) |
+| `full/flow/` | ICsprout55 synthesis/STA scripts (`block.sh`, `block.tcl`, `block.sdc`), structural checks, memory inventory, and toolchain version gate |
+| `full/deploy/` | Checkpoint verification, memory image packer, and official GPU reference wrapper |
+| `tests/`, `full/tests/` | Unit tests, formal SAT contracts, halt/DMA/dense/burst regressions, and partial-checkpoint replays |
 
-- The [burst top](full/rtl/ds_soc_burst.sv) fetches matrix data over a 256-bit AXI4 read port. A separate 64-bit AXI4-Lite port handles CPU traffic, activation memory, KV records, scales and scalar reads. The [compact top](full/rtl/ds_soc_axi.sv) shares a single AXI4-Lite port.
-- The [firmware](full/fw/main.c) schedules 40 decoder layers, embeddings, residual mixing, Engram, normalization, attention and sparse retrieval. The [KV cache](full/fw/index.h) stores FP4 values and scale bytes. Attention reductions and several other operations still use RV32IM software floating point.
-- [Dense projection](full/rtl/ds_dense.sv) supports FP32, BF16 and FP8 weights. The [expert engine](rtl/ds_chip.sv) selects six of 384 routed experts and includes a shared expert. It processes packed FP4 and FP8 weights with an eight-lane dot product.
-- Generation scores 129,280 vocabulary entries and feeds back the highest-scoring token until EOS or the requested length. Vision and DSpark are outside this RTL implementation.
+## Current Status
 
-The 667-bit burst interface connects to on-chip interconnect and memory controllers. A complete chip still needs physical memories, a memory controller and PHY, clock and reset integration, IO, physical implementation and signoff.
+- **Offline / zero-checkpoint checks** (lint, Verible style, C11/RV32 firmware builds, unit sims, SAT proofs, structural checks, generic synthesis) are gated automatically by GitHub Actions (`.github/workflows/ci.yml`).
+- **Full-checkpoint (~510 GB) generation, multi-token accuracy, and closed ASIC signoff are pending.** Rebuild from source rather than relying on historical logs in `reports/` or `full/reports/`.
+- Active trackers: [shared-host regression (#22)](https://github.com/Arcadia-1/deepseek-rtl/issues/22) · [full-model validation (#12)](https://github.com/Arcadia-1/deepseek-rtl/issues/12) · [ICsprout55 ASIC integration (#13)](https://github.com/Arcadia-1/deepseek-rtl/issues/13)
 
-## Evidence and limits
+## Verification & ASIC Workflow (Linux Worker)
 
-The [shared-host report for 1f2b421](https://github.com/Arcadia-1/deepseek-rtl/issues/22#issuecomment-7715245115) records 303,904,560 clocks for full-width BOS block 0 with selected official weights, down from 311,407,952 at e9ef265. Residual relative L2 error was 0.046892%. The separate burst MoE test matched 5,120 BF16 outputs in 40,523,003 clocks. Generic gate replay passed after the compatibility fix at 275e83f. A reduced-width fixture exercised all 40 layers. Full generation with approximately 510 GB of weights remains untested.
-
-The current changes affect halt handling, SRAM organization, activation rounding, gate ranking, AXI reads, expert DMA, dense lanes and KV storage. **Regression and timing results for this revision are pending.** The checked-in [reports](full/reports/README.md), [prebuilt files](full/prebuilt/) and standalone MoE results are historical. Build from source for the current design. Track [full-model validation](https://github.com/Arcadia-1/deepseek-rtl/issues/12) and [ASIC integration](https://github.com/Arcadia-1/deepseek-rtl/issues/13) separately.
-
-## Shared-host workflow
-
-Run these jobs on a provisioned Linux worker from the repository root. Use a fresh checkout for each job. The project needs GNU Make, C/C++, uv, curl, Verilator ≥ 5.054, Icarus Verilog ≥ 13, Verible and Yosys ≥ 0.71 with ABC. Timing also needs Docker and the ICsprout55 libraries. Keep the jobs serial within a checkout because some targets share images.
-
-```sh
-make -C full env
-make -C full toolchain
-make -C full verify
-make -C full verify-real
-make -C full ics55
-```
-
-- `verify` runs lint, structural and formal checks, native tests, both halt regressions, burst and DMA tests, reduced-width inference and standalone MoE regressions including generic gate-level replay.
-- `verify-real` downloads metadata and selected checkpoint ranges and runs the compact and burst comparisons. Both compare all 5,120 MoE outputs with the fresh standalone replay and the historical reference. The burst test reports useful bandwidth and cycle targets separately. The [current eight-lane schedule](full/hardware.md#arithmetic-and-schedule) needs at least 32,931,840 clocks per native MoE layer before stalls.
-- [The ICsprout55 flow](full/flow/README.md) defines timing corners, SRAM requirements and the OpenROAD handoff. Benchmark results require the exact commit and raw logs.
-
-## Full-checkpoint deployment
-
-With the pinned raw checkpoint installed under `/data/ds1214/raw`, use the large host to prepare an image and run the cycle model. The image command requires a fresh destination.
+Run EDA jobs serially inside a fresh checkout on a provisioned Linux worker (GNU Make, C/C++, `uv`, `curl`, Verilator >= 5.054, Icarus Verilog >= 13, Verible, Yosys >= 0.71 with ABC; Docker + ICsprout55 libraries for timing):
 
 ```sh
-cd full
-build/venv/bin/python deploy/run.py verify --root /data/ds1214
-build/venv/bin/python deploy/run.py image --root /data/ds1214 --prompt 'Explain sparse attention.' --new 2
-make build/burst/Vds_soc_burst
-(cd .. && DS_PROFILE=1 full/build/burst/Vds_soc_burst /data/ds1214/image)
+make -C full env          # Python 3.12 virtualenv + ziglang RV32 toolchain
+make -C full toolchain    # Verify minimum EDA frontend versions
+make -C full verify       # Lint, proofs, unit/halt/burst tests, reduced 40-layer smoke, MoE replay
+make -C full verify-real  # Selected official checkpoint ranges (compact + burst MoE & block 0)
+make -C full ics55        # ICsprout55 isolated block synthesis and STA
 ```
 
-Run the executable from the repository root to resolve ROM paths. For a direct command from inside `full`, use the wrapper below, which builds the executable, creates a temporary image and sets its working directory.
+With the complete raw checkpoint under `/data/ds1214/raw`, run a one-shot burst simulation from `full/`:
 
 ```sh
 DS_PROFILE=1 build/venv/bin/python deploy/run.py burst --root /data/ds1214 --prompt 'Explain sparse attention.' --new 2
 ```
 
-[Hardware and boot protocol](full/hardware.md) · [Deployment and official GPU reference](full/README.md) · [Model sources](docs/model-research.md) · [MoE design](docs/design.md)
+## Documentation
 
-This independent project retains the licenses of [DeepSeek](full/vendor/deepseek/LICENSE), [PicoRV32](full/vendor/picorv32.v) and [Zig](full/vendor/Zig-LICENSE).
+- [Hardware interface & boot protocol](full/hardware.md)
+- [Full-checkpoint deployment, profiling & GPU reference](full/README.md)
+- [ICsprout55 ASIC flow & SRAM handoff](full/flow/README.md)
+- [Model research](docs/model-research.md) · [MoE design](docs/design.md) · [MoE interface](docs/interface.md) · [Agent operating rules](AGENTS.md)
+
+## Licenses
+
+This independent project retains the licenses of [DeepSeek](full/vendor/deepseek/LICENSE), [PicoRV32](full/vendor/picorv32.v), and [Zig](full/vendor/Zig-LICENSE).
