@@ -7,7 +7,7 @@ synth -top ds_chip -flatten -run :fine
 # Preserve memories, map the remaining datapath and control into logic gates.
 techmap
 opt
-abc -fast -g simple
+abc -g simple
 clean
 check -assert
 tee -o build/generic-stat.txt stat
