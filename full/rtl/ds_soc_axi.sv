@@ -72,6 +72,10 @@ module ds_soc_axi #(
         .running(running),
         .cfg_error(cfg_error),
         .slot(weight_addr[47:40]),
+        .stream_slot(8'd0),
+        .stream_mapped(),
+        .stream_base(),
+        .stream_length(),
         .mapped(mapped),
         .base(base),
         .length(length)

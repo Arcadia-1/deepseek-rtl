@@ -21,12 +21,15 @@ module axi_bridge_test;
     reg m_axi_awready=0,m_axi_wready=0,m_axi_bvalid=0,m_axi_arready=0,m_axi_rvalid=0;
     reg [1:0] m_axi_bresp=0,m_axi_rresp=0;
     reg [63:0] m_axi_rdata;
-    logic clear=0, cfg_valid=0, cfg_run=0;
+    logic clear=0, cfg_valid=0, cfg_run=0, stop_issue=0;
     logic [7:0] cfg_data=0;
     wire quiescent, mapped, running, cfg_error, cfg_ready;
     wire [39:0] base, length;
+    logic [7:0] stream_slot=0;
+    wire stream_mapped;
+    wire [39:0] stream_base, stream_length;
     ds_weight_map table_dut(.slot(weight_addr[47:40]),.*);
-    ds_axi_bridge dut(.stop_issue(1'b0),.*);
+    ds_axi_bridge dut(.*);
     task program_entry(input [87:0] entry);
         integer j;
         begin
@@ -88,6 +91,44 @@ module axi_bridge_test;
     endtask
     integer i;
     initial begin
+        reset_bus();
+        weight_addr={8'd1,40'd0}; stream_slot=48; tick();
+        if(!mapped || base!==BASE || length!==8192 || !stream_mapped ||
+           stream_base!==END48-40'd101537926640 || stream_length!==40'd101537926640)
+            $fatal(1,"concurrent shard lookups");
+        weight_addr={8'd48,40'd0}; stream_slot=1; tick();
+        if(!mapped || base!==END48-40'd101537926640 || length!==40'd101537926640 ||
+           !stream_mapped || stream_base!==BASE || stream_length!==8192)
+            $fatal(1,"swapped shard lookups");
+        weight_addr={8'd65,40'd0}; stream_slot=1; tick();
+        if(mapped || !stream_mapped || stream_base!==BASE)$fatal(1,"invalid Lite slot");
+        weight_addr={8'd1,40'd0}; stream_slot=65; tick();
+        if(!mapped || stream_mapped || base!==BASE)$fatal(1,"invalid burst slot");
+        $display("PASS concurrent independent shard lookups");
+        // Stop before or on the first response of a split read. Keep
+        // the already offered AR stable and never acknowledge half a word.
+        for(i=0;i<2;i=i+1)begin
+            weight_valid=1; weight_addr={8'd1,40'hffd}; tick(); tick();
+            if(!m_axi_arvalid || m_axi_araddr!==BASE+'hff8)$fatal(1,"split AR");
+            stop_issue=i==0; tick(); stop_issue=0;
+            if(!m_axi_arvalid || m_axi_araddr!==BASE+'hff8)$fatal(1,"lost stalled AR");
+            m_axi_arready=1; tick(); m_axi_arready=0;
+            if(!m_axi_rready)$fatal(1,"missing drain");
+            stop_issue=i==1; m_axi_rresp=0; m_axi_rvalid=1; tick();
+            weight_valid=0; stop_issue=0; m_axi_rvalid=0;
+            if(!quiescent || weight_ready || ram_ready || fault || m_axi_arvalid)
+                $fatal(1,"truncated ACK or unwanted second AR");
+            tick();
+        end
+        ram_valid=1; ram_addr=0; ram_strb=4'hf; ram_wdata=32'd71; tick();
+        m_axi_awready=1; tick(); m_axi_awready=0;
+        stop_issue=1; tick(); stop_issue=0;
+        if(!m_axi_wvalid || m_axi_awvalid)$fatal(1,"write drain lost pending W");
+        m_axi_wready=1; tick(); m_axi_wready=0;
+        if(!m_axi_bready)$fatal(1,"missing B drain");
+        m_axi_bvalid=1; tick(); m_axi_bvalid=0; ram_valid=0;
+        if(!quiescent || ram_ready || weight_ready || fault)$fatal(1,"cancelled write ACK");
+        $display("PASS stopped split reads and independently stalled write drain");
         reset_bus();
         for(i=0;i<8;i=i+1)begin
             weight_valid=1; weight_addr={8'd1,40'hff8}+i; tick();

@@ -62,10 +62,19 @@ module ds_axi_bridge (
     wire [39:0] aligned = {logical_addr[39:3], 3'b0};
     wire [40:0] end_byte = {1'b0, logical_addr} + {37'd0, count};
     wire split = {1'b0, logical_addr[2:0]} + count > 4'd8;
+    // A one-cycle stop can precede acceptance of a stalled AXI channel.
+    // Finish the posted transfer, discard the local completion and still
+    // report any bus error. Never issue the unposted half of a split read.
+    logic cancelled;
+    wire discard = stop_issue || cancelled;
+    always_ff @(posedge clk) begin
+        if (!rst_n || state == IDLE || (clear && quiescent)) cancelled <= 0;
+        else if (stop_issue) cancelled <= 1;
+    end
     assign quiescent = state == IDLE || state == FAILED;
     wire choose_weight = weight_valid && (!ram_valid || !weight);
-    assign ram_ready = state == ACK && !weight;
-    assign weight_ready = state == ACK && weight;
+    assign ram_ready = state == ACK && !weight && !discard;
+    assign weight_ready = state == ACK && weight && !discard;
     assign weight_data = value;
     assign ram_rdata = value[31:0];
     assign m_axi_araddr = addr;
@@ -136,7 +145,8 @@ module ds_axi_bridge (
                     if (|m_axi_rresp) begin
                         fault <= 3;
                         state <= FAILED;
-                    end else if (need_high && !second && !stop_issue) begin
+                    end else if (discard) state <= IDLE;
+                    else if (need_high && !second) begin
                         lo <= m_axi_rdata;
                         second <= 1;
                         addr <= addr + 8;
@@ -157,7 +167,8 @@ module ds_axi_bridge (
                     if (|m_axi_bresp) begin
                         fault <= 4;
                         state <= FAILED;
-                    end else state <= ACK;
+                    end else if (discard) state <= IDLE;
+                    else state <= ACK;
                 end
                 ACK: state <= IDLE;
                 FAILED: state <= FAILED;

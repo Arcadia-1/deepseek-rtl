@@ -67,6 +67,8 @@ module ds_soc_burst #(
     wire [31:0] core_status;
     wire running, cfg_error, mapped, quiescent;
     wire [39:0] base, length;
+    wire stream_mapped;
+    wire [39:0] stream_base, stream_length;
     wire  bad = |fault || cfg_error || burst_fault;
     logic core_rst_n;
     wire  clear = fault_clear && quiescent && burst_idle && (bad || core_halted || trap);
@@ -79,6 +81,20 @@ module ds_soc_burst #(
     // Synchronous reset input. Register distribution, including soft restart.
     always_ff @(posedge clk) core_rst_n <= rst_n && running && !bad && !clear;
 
+    // The core still issues one logical weight request per cycle. Hold
+    // each client's previous slot when the other client owns that port.
+    wire lite_lookup = weight_valid && !bulk && issue;
+    wire stream_lookup = weight_valid && bulk && issue;
+    logic [7:0] last_lite_slot, last_stream_slot;
+    always_ff @(posedge clk) begin
+        if (!rst_n || clear) begin
+            last_lite_slot <= 0;
+            last_stream_slot <= 0;
+        end else begin
+            if (lite_lookup) last_lite_slot <= weight_addr[47:40];
+            if (stream_lookup) last_stream_slot <= weight_addr[47:40];
+        end
+    end
     ds_weight_map translation (
         .clk(clk),
         .rst_n(rst_n),
@@ -89,7 +105,11 @@ module ds_soc_burst #(
         .cfg_data(cfg_data),
         .running(running),
         .cfg_error(cfg_error),
-        .slot(weight_addr[47:40]),
+        .slot(lite_lookup ? weight_addr[47:40] : last_lite_slot),
+        .stream_slot(stream_lookup ? weight_addr[47:40] : last_stream_slot),
+        .stream_mapped(stream_mapped),
+        .stream_base(stream_base),
+        .stream_length(stream_length),
         .mapped(mapped),
         .base(base),
         .length(length)
@@ -123,8 +143,8 @@ module ds_soc_burst #(
     ds_axi_stream #(.Outstanding(Outstanding)) prefetch (
         .clk(clk),.rst_n(rst_n),.clear(clear),.abort_stream(|fault || cfg_error),
         .stop_issue(core_halted || trap),
-        .request(weight_valid && bulk && issue),.address(weight_addr),
-        .span(weight_span),.size(weight_bytes),.mapped(mapped),.base(base),.length(length),
+        .request(stream_lookup),.address(weight_addr),
+        .span(weight_span),.size(weight_bytes),.mapped(stream_mapped),.base(stream_base),.length(stream_length),
         .ready(burst_ready),.data(burst_data),.fault(burst_fault),.idle(burst_idle),
         .araddr(w_axi_araddr),.arlen(w_axi_arlen),.arsize(w_axi_arsize),
         .arburst(w_axi_arburst),.arvalid(w_axi_arvalid),.arready(w_axi_arready),
@@ -138,7 +158,7 @@ module ds_soc_burst #(
         .ram_wdata(ram_wdata),
         .ram_strb(ram_strb),
         .ram_rdata(ram_rdata),
-        .weight_valid(weight_valid && !bulk && issue),
+        .weight_valid(lite_lookup),
         .weight_ready(lite_ready),
         .weight_addr(weight_addr),
         .weight_data(lite_data),

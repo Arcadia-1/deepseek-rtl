@@ -39,17 +39,22 @@ def read_case(block, corner, period, area):
     if [kind for kind, _ in totals] != ['max', 'min']:
         raise ValueError(f'{block}: missing setup or hold TNS')
     tns, hold_tns = (float(value) for _, value in totals)
+    checks = re.findall(r'^DS_DRC (\w+) (\d+)[ \t]*$', text, re.M)
+    if [name for name, _ in checks] != ['max_slew', 'max_capacitance', 'max_fanout']:
+        raise ValueError(f'{block}: missing or duplicate electrical check counts')
+    violations = {name + '_violations': int(count) for name, count in checks}
     power_row = re.search(r'^Total +(.+)$', text, re.M)
     if not power_row or len(power_row[1].split()) < 4:
         raise ValueError(f'{block}: missing power report')
     power = [float(value) for value in power_row[1].split()[:4]]
     if not all(math.isfinite(value) and value >= 0 for value in power):
         raise ValueError(f'{block}: invalid power report')
-    passed = all(label == 'MET' for _, label in slacks) and min(setup, hold, tns, hold_tns) >= 0
+    passed = (all(label == 'MET' for _, label in slacks) and
+              min(setup, hold, tns, hold_tns) >= 0 and not any(violations.values()))
     return dict(block=block, corner=corner, MHz=1000 // period, setup_ns=setup,
                 hold_ns=hold, setup_tns_ns=tns, hold_tns_ns=hold_tns, cell_area=area,
                 leakage_W=power[2], total_W=power[3],
-                status='PASS' if passed else 'FAIL')
+                status='PASS' if passed else 'FAIL', **violations)
 
 
 def main():
@@ -80,7 +85,8 @@ def main():
         failures = [r for r in cases if r['status'] != 'PASS']
         print(f'{mhz} MHz: {len(cases)-len(failures)}/{len(cases)} block corners passed')
         for r in failures:
-            print('FAIL', r['block'], r['corner'], 'setup', r['setup_ns'], 'hold', r['hold_ns'])
+            print('FAIL', r['block'], r['corner'], 'setup', r['setup_ns'], 'hold', r['hold_ns'],
+                  {k: v for k, v in r.items() if k.endswith('_violations') and v})
     if any(r['status'] != 'PASS' and r['MHz'] <= args.require for r in rows):
         raise SystemExit(f'ICsprout55 pre-layout timing failed at or below {args.require} MHz')
 

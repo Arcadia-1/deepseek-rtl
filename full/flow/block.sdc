@@ -6,7 +6,7 @@ foreach pin [all_inputs] {
 }
 set_clock_uncertainty -setup 0.10 [get_clocks core]
 set_clock_uncertainty -hold 0.03 [get_clocks core]
-set_input_transition 0.05 $signals
+set_driving_cell -lib_cell BUFX2_9TSVT $signals
 set_input_delay -clock core -max 0.30 $signals
 set_input_delay -clock core -min 0.10 $signals
 set_output_delay -clock core -max 0.30 [all_outputs]

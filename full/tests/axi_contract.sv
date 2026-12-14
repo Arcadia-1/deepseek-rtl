@@ -21,6 +21,7 @@ module axi_contract(input wire clk, stop_issue,
         rst_n<=1; prev<=rst_n;
         if(rst_n) begin
             assert(!(weight_ready && ram_ready));
+            if(stop_issue) assert(!ram_ready && !weight_ready);
             assert(!m_axi_arvalid || m_axi_araddr[2:0]==0);
             assert(!m_axi_awvalid || (m_axi_awaddr[2:0]==0 && m_axi_awaddr[39:35]==0));
             assert(!m_axi_wvalid || ((|m_axi_wstrb[7:4]) ^ (|m_axi_wstrb[3:0])));
@@ -30,6 +31,9 @@ module axi_contract(input wire clk, stop_issue,
         end
         if(prev) begin
             if($past(stop_issue)) begin
+                assert(!ram_ready && !weight_ready);
+                if($past((m_axi_rready && m_axi_rvalid) || (m_axi_bready && m_axi_bvalid)))
+                    assert(quiescent);
                 if(m_axi_arvalid)assert($past(m_axi_arvalid && !m_axi_arready));
                 if(m_axi_awvalid)assert($past(m_axi_awvalid && !m_axi_awready));
                 if(m_axi_wvalid)assert($past(m_axi_wvalid && !m_axi_wready));

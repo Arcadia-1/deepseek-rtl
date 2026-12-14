@@ -14,7 +14,11 @@ module ds_weight_map (
     input logic [7:0] slot,
     output logic mapped,
     output logic [39:0] base,
-    output logic [39:0] length
+    output logic [39:0] length,
+    input logic [7:0] stream_slot,
+    output logic stream_mapped,
+    output logic [39:0] stream_base,
+    output logic [39:0] stream_length
 );
     logic [63:0] present;
     logic [3:0] count;
@@ -39,6 +43,20 @@ module ds_weight_map (
         .ra (slot[5:0]),
         .rd ({base, length})
     );
+    // One configuration transaction commits identically to both copies.
+    // The optional burst client can look up a different slot every clock.
+    ds_rf #(
+        .Width(80),
+        .Depth(64)
+    ) stream_entries (
+        .clk(clk),
+        .we (write_entry),
+        .wa (buffer[77:72]),
+        .wd ({new_base, new_length}),
+        .re (running),
+        .ra (stream_slot[5:0]),
+        .rd ({stream_base, stream_length})
+    );
     always_ff @(posedge clk) begin
         if (!rst_n || clear) begin
             present <= 0;
@@ -46,8 +64,10 @@ module ds_weight_map (
             running <= 0;
             cfg_error <= 0;
             mapped <= 0;
+            stream_mapped <= 0;
         end else begin
             mapped <= running && slot[7:6] == 0 && present[slot[5:0]];
+            stream_mapped <= running && stream_slot[7:6] == 0 && present[stream_slot[5:0]];
             if (cfg_ready && cfg_run) begin
                 if (count != 0 || cfg_valid || present == 0) cfg_error <= 1;
                 else running <= 1;
