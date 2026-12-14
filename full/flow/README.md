@@ -65,7 +65,7 @@ Use physical RC estimates and OpenROAD `repair_design` and `repair_timing`. Reco
 
 ## Historical baseline
 
-The [e9ef265 timing matrix](../reports/ics55/timing.csv) covered seven stand-alone blocks. It passed 21/21 cases at 100 MHz and 3/21 at 500 MHz. Worst SS setup slack at 500 MHz was −5.4162 ns in SwiGLU. This older matrix has no 250 MHz measurements. Full-chip closure and current-revision timing remain open.
+The [e9ef265 timing matrix](https://github.com/Arcadia-1/deepseek-rtl/blob/8bd8193f26f3e21f31e2cdb7b509890cf6ed1662/full/reports/ics55/timing.csv) covered seven stand-alone blocks. It passed 21/21 cases at 100 MHz and 3/21 at 500 MHz. Worst SS setup slack at 500 MHz was −5.4162 ns in SwiGLU. This older matrix has no 250 MHz measurements. Full-chip closure and current-revision timing remain open.
 
 ## Isolated logic timing without memory views
 

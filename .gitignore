@@ -20,3 +20,6 @@ __pycache__/
 raw/
 tp[0-9]*/
 obj_dir/
+/reports/
+/full/prebuilt/
+/full/reports/
