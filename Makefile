@@ -9,7 +9,11 @@ WIDE := build/wide/Vds_chip
 .PHONY: all test lint smoke vectors regression checkpoint synth post prove verify rom
 all: test prove post
 verify: all checkpoint
-test: lint smoke regression
+test: lint smoke regression quant-range
+.PHONY: quant-range
+quant-range: | build
+	iverilog -g2012 -s quant_range -o build/quant-range rtl/ds_pkg.sv rtl/ds_rf.sv rtl/ds_quant.sv tests/quant_range.sv
+	vvp build/quant-range
 
 build:
 	mkdir -p $@
@@ -56,7 +60,7 @@ post: build/generic.v tests/smoke.sv
 
 prove: | build
 	yosys -ql build/prove.log scripts/prove.ys >build/prove_console.log 2>&1 || { tail -40 build/prove.log; exit 1; }
-	@grep 'SAT proof finished' build/prove.log
+	@test "$$(grep -Fc 'SAT proof finished - no model found: SUCCESS!' build/prove.log)" -eq 3
 
 .PHONY: report
 report: verify

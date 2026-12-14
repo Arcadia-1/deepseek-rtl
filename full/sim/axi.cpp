@@ -25,6 +25,19 @@ using Model=Vds_soc_axi;
 
 #include "../tests/halt.hpp"
 
+// Sample the pins before each active edge. Every offered transfer remains
+// owned by its source until acceptance, even under unrelated channel stalls.
+struct HeldTransfer {
+    bool held=false;
+    uint64_t payload=0, sideband=0;
+    void sample(const char *name, bool valid, bool ready, uint64_t data, uint64_t meta=0){
+        if(held && (!valid || data!=payload || meta!=sideband))
+            throw std::runtime_error(std::string("unstable channel: ")+name);
+        held=valid && !ready;
+        payload=data;
+        sideband=meta;
+    }
+};
 using Page=std::array<unsigned char,4096>;
 static std::unordered_map<uint64_t,Page> pages;
 static constexpr uint64_t ram_end=1ULL<<35;
@@ -111,6 +124,10 @@ int main(int argc,char **argv)try{
     }
     t.cfg_valid=0;t.cfg_run=1;tick();t.cfg_run=0;
     if(t.fault_irq || t.cfg_ready)throw std::runtime_error("invalid map");
+    HeldTransfer lite_ar, lite_aw, lite_w, token;
+#ifdef DS_BURST
+    HeldTransfer burst_ar;
+#endif
     bool aw=false,w=false;
     uint64_t addr=0,data=0,reads=0,writes=0,tokens=0,n=0;
     unsigned mask=0;
@@ -181,7 +198,13 @@ int main(int argc,char **argv)try{
         }
 #endif
         t.eval();
+        lite_ar.sample("Lite AR",t.m_axi_arvalid,t.m_axi_arready,t.m_axi_araddr,t.m_axi_arprot);
+        lite_aw.sample("Lite AW",t.m_axi_awvalid,t.m_axi_awready,t.m_axi_awaddr,t.m_axi_awprot);
+        lite_w.sample("Lite W",t.m_axi_wvalid,t.m_axi_wready,t.m_axi_wdata,t.m_axi_wstrb);
+        token.sample("token",t.token_valid,t.token_ready,t.token_id);
 #ifdef DS_BURST
+        burst_ar.sample("burst AR",t.w_axi_arvalid,t.w_axi_arready,t.w_axi_araddr,
+                        (t.w_axi_arlen<<5)|(t.w_axi_arsize<<2)|t.w_axi_arburst);
         if(t.w_axi_arvalid && first==UINT64_MAX)first=n;
         const bool take_r=t.w_axi_rvalid && t.w_axi_rready;
         if(t.w_axi_arready && t.w_axi_arvalid){

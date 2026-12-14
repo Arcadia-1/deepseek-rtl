@@ -96,6 +96,24 @@ module stream_test;
         start_read(0,32,32); tick(); abort_stream=1; tick(); abort_stream=0;
         if(!fault || idle) $fatal(1,"abort lost pending AR");
         accept(0,1,5); respond(0,1,0); recover();
+        // Errors outrank a stop, including errors in discarded payloads.
+        start_read(0,32,32); accept(0,1,5);
+        stop_issue=1; request=0; respond(0,1,2); stop_issue=0; recover();
+        start_read(0,64,32); accept(0,2,5);
+        stop_issue=1; request=0; respond(0,0,0); stop_issue=0;
+        respond(0,1,3); recover();
+        start_read(0,64,32); accept(0,2,5);
+        stop_issue=1; request=0; tick(); stop_issue=0;
+        respond(0,1,0); recover(); // early RLAST while draining
+        start_read(0,32,32); accept(0,1,5);
+        stop_issue=1; request=0; tick(); stop_issue=0;
+        respond(0,0,0);
+        if (!fault || idle) $fatal(1,"missing drain RLAST");
+        respond(0,1,0); recover();
+        start_read(0,32,32); accept(0,1,5);
+        stop_issue=1; address=address+32; tick(); stop_issue=0; request=0;
+        if (!fault || idle) $fatal(1,"stop masked command mismatch");
+        respond(0,1,0); recover();
         // Stall all local consumption and fill the FIFO. Check every lane.
         start_read(0,1056,8); tick();
         arready=1;

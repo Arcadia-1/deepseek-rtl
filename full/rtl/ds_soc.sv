@@ -111,7 +111,8 @@ module ds_soc #(
     end
     // Commit a token only after the external receiver accepted it.
     logic token_ack;
-    assign token_valid = wr && port == ds_pkg::TokenPort && !token_ack;
+    wire free_bus = !mbusy && !dbusy;
+    assign token_valid = wr && free_bus && port == ds_pkg::TokenPort && !token_ack;
     assign token_id = cpu_wdata;
     logic [16:0] page;
     logic [47:0] base[0:5];
@@ -129,7 +130,6 @@ module ds_soc #(
     assign weight_span = mbusy ? mspan : dbusy ? dspan : 0;
     assign weight_bytes = mbusy ? mbytes : dbusy ? dbytes : 6'd4;
     wire [31:0] dense_result;
-    wire free_bus = !mbusy && !dbusy;
     logic scalar_ack;
     logic [31:0] scalar_data;
     wire scalar = active && stores_empty && cpu_valid && cpu_addr[31] && free_bus && !scalar_ack;
@@ -262,7 +262,7 @@ module ds_soc #(
     logic io_ready;
     always_comb begin
         case (port)
-            1: io_ready = token_ack;
+            ds_pkg::TokenPort: io_ready = rd ? free_bus : token_ack;
             8: io_ready = dvalid;
             9: io_ready = free_bus && cmd_ready;
             10: io_ready = free_bus && mready;
@@ -273,6 +273,7 @@ module ds_soc #(
     end
     assign ack = active && ((io && io_ready) || scalar_ack || mem_ack);
     assign cpu_rdata=cpu_addr[31] ? scalar_data : !io ? mem_data :
+        port==ds_pkg::TokenPort ? 32'd0 :
         port==31 ? {31'd0,Wide} :
         port==ds_pkg::DenseResult ? dense_result : port==ds_pkg::ExpertId ? {alpha,7'b0,eid} :
         port==ds_pkg::MoeResult ? {16'd0,obf} : {26'd0,dfault,err};
