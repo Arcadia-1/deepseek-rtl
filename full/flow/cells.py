@@ -11,15 +11,18 @@ def cells(lib):
 
 
 def main(directory, top=None):
-    weak = {name for name in cells(directory / 'tt.lib') if 'X0P5' in name}
-    if not weak:
-        raise ValueError('no X0P5 names discovered in the expected cell library')
+    library = cells(directory / 'tt.lib')
+    weak = {name for name in library if 'X0P5' in name}
+    clock = {name for name in library if name.startswith('CLK')}
+    if not weak or not clock:
+        raise ValueError('expected both X0P5 and CLK cells in the ICsprout55 library')
+    forbidden = weak | clock
     if not top:
-        print(' '.join(f'-dont_use {name}' for name in sorted(weak)))
+        print(' '.join(f'-dont_use {name}' for name in sorted(forbidden)))
         return
     mod = json.loads((directory / f'{top}.raw.json').read_text())['modules'][top]
     types = [instance['type'] for instance in mod['cells'].values()]
-    excluded = weak.intersection(types)
+    excluded = forbidden.intersection(types)
     if excluded:
         raise ValueError(f'{top} mapped excluded cells {sorted(excluded)}')
     if top == 'ds_dense':

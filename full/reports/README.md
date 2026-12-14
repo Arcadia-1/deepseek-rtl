@@ -1,3 +1,5 @@
+> **Historical measurements through e9ef265**  Yosys 0.65, Verilator 5.048 and OpenSTA 2.0.17 were used for the earlier results. The [new shared-host flow](../flow/README.md) targets Yosys ≥ 0.71, Verilator ≥ 5.054 and OpenSTA 3eb8c695. New measurements are pending. Do not attribute these reports to the updated tools or RTL.
+
 # 验证范围及实测记录
 
 2026 年 12 月 14 日。Verilator 5.048、Icarus Verilog 13、Yosys 0.65 与 ABC、Zig 0.14.1、Verible v0.0-4318-g18044dc8、nextpnr-ecp5 0.11.1-174-gf686b455、OpenSTA 2.0.17。模型和固件版本见[部署说明](../README.md)。本次实测覆盖局部真实权重和缩宽模型，尚无完整权重下的生成结果。

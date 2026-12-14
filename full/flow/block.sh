@@ -5,6 +5,8 @@ cd "$(dirname "$0")/../.."
 d=full/build/ics55
 "${PYTHON:-python3}" full/flow/ics55.py
 docker build -t ds1214-opensta:local - <full/flow/Dockerfile.sta
+docker run --network none --rm --entrypoint sta ds1214-opensta:local -version >"$d/opensta-version.txt" 2>&1
+cat "$d/opensta-version.txt"
 cp full/flow/block.sdc full/flow/block.tcl "$d/"
 # Yosys synth lowers $lcu through the built-in parallel-prefix map.
 grep -q '_90_lcu_brent_kung' "$(yosys-config --datdir)/techmap.v" || {

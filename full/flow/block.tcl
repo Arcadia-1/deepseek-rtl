@@ -7,6 +7,7 @@ check_setup -verbose
 report_checks -path_delay max -digits 4
 report_checks -path_delay min -digits 4
 report_worst_slack -digits 4
-report_tns -digits 4
+report_tns -max -digits 4
+report_tns -min -digits 4
 report_power -digits 5
 exit

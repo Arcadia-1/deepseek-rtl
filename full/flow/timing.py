@@ -11,35 +11,24 @@ BLOCKS = ('ds_bf_round', 'ds_dot8', 'ds_quant', 'ds_swiglu',
 
 def read_case(block, corner, period):
     text = (DIR / f'{block}-{corner}-{period}.log').read_text()
-    constants = set((DIR / f'{block}.constant').read_text().splitlines())
-    # OpenSTA 2.0.17 lists constant outputs and flip-flop data pins in
-    # check_setup. Audit the latter in the actual netlist read by OpenSTA.
-    netlist = (DIR / f'{block}.v').read_text()
-    tied_data = {name + '/D' for name, body in re.findall(
-        r'^\s*(?:E?DFFQX\w+_9TSVT)\s+(\w+)\s*\(([^;]+)\);', netlist, re.M)
-        if re.search(r"\.D\(1'b[01]\)", body)}
-    tied = constants | tied_data
-    warning = re.search(r'Warning: There (?:are|is) (\d+) unconstrained endpoints?\.\n((?:  [^\n]+\n)+)', text)
-    if warning:
-        pins = set(warning[2].split())
-        if len(pins) != int(warning[1]) or pins != tied:
-            raise ValueError(f'{block}: unexpected unconstrained pins {pins ^ tied}')
-        text = text.replace(warning[0], '')
-    if 'Error:' in text or 'Warning:' in text or 'unconstrained' in text:
+    if re.search(r'Warning:|Error:|unconstrained|\[(?:ERROR|WARNING)\b', text, re.I):
         raise ValueError(f'{block}: inspect STA diagnostics')
     paths = re.findall(r'Path Type: (max|min)', text)
     slacks = re.findall(r'^\s*(-?[0-9.]+) +slack \((MET|VIOLATED)\)', text, re.M)
     if paths != ['max', 'min'] or len(slacks) != 2:
         raise ValueError(f'{block}: missing setup/hold reports')
     setup, hold = [float(pair[0]) for pair in slacks]
-    tns = float(re.search(r'^tns ([-\d.]+)', text, re.M)[1])
+    totals = re.findall(r'^tns (max|min)\s+([-\d.]+)\s*$', text, re.M)
+    if [kind for kind, _ in totals] != ['max', 'min']:
+        raise ValueError(f'{block}: missing setup or hold TNS')
+    tns, hold_tns = (float(value) for _, value in totals)
     power = re.search(r'^Total +(.+)$', text, re.M)[1].split()
     stat = (DIR / f'{block}.check').read_text()
     area = float(re.search(r'Chip area for module .*: ([\d.]+)', stat)[1])
-    passed = all(label == 'MET' for _, label in slacks) and min(setup, hold, tns) >= 0
+    passed = all(label == 'MET' for _, label in slacks) and min(setup, hold, tns, hold_tns) >= 0
     return dict(block=block, corner=corner, MHz=1000 // period, setup_ns=setup,
-                hold_ns=hold, setup_tns_ns=tns, cell_area=area,
-                leakage_W=power[2], total_W=power[3], constant_outputs=len(constants), tied_ff_d=len(tied_data),
+                hold_ns=hold, setup_tns_ns=tns, hold_tns_ns=hold_tns, cell_area=area,
+                leakage_W=power[2], total_W=power[3],
                 status='PASS' if passed else 'FAIL')
 
 

@@ -109,7 +109,10 @@ style:
 	verible-verilog-lint --ruleset=none --rules=always-comb,always-ff-non-blocking,case-missing-default,explicit-parameter-storage-type,forbid-defparam,generate-label,module-filename,no-tabs,no-trailing-spaces ../rtl/*.sv rtl/*.sv
 	verilator -Wall --lint-only --top-module ds_axi_stream $(MEM) rtl/ds_axi_stream.sv
 	verilator --lint-only $(VL) --top-module ds_soc_burst $(RTL)
-ics55:
+.PHONY: toolchain
+toolchain: | build
+	$(PYTHON) flow/versions.py
+ics55: toolchain
 	PYTHON="$(abspath $(PYTHON))" ./flow/block.sh
 
 .PHONY: burst-test dense-wide-test timing-500 ablation verify verify-real

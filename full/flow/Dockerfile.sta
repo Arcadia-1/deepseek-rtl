@@ -1,3 +1,25 @@
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
-RUN apt-get update && apt-get install -y --no-install-recommends opensta && rm -rf /var/lib/apt/lists/*
+# Build on the shared Linux worker. Pin source trees for repeatable STA.
+FROM ubuntu:24.04 AS build
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates git build-essential cmake bison flex swig tcl-dev \
+    autoconf automake libtool libeigen3-dev libfmt-dev zlib1g-dev && \
+    rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+ARG CUDD_REV=f54f533303640afd5dbe47a05ebeabb3066f2a25
+RUN git init cudd && git -C cudd fetch --depth=1 https://github.com/cuddorg/cudd.git "$CUDD_REV" && \
+    git -C cudd checkout --detach FETCH_HEAD && test "$(git -C cudd rev-parse HEAD)" = "$CUDD_REV" && \
+    cd cudd && autoreconf -fi && ./configure --prefix=/opt/cudd --disable-shared && \
+    make -j4 && make install
+ARG STA_REV=3eb8c695ffd3e65eba8ff7c9db072f0cc51351fc
+RUN git init sta && git -C sta fetch --depth=1 https://github.com/The-OpenROAD-Project/OpenSTA.git "$STA_REV" && \
+    git -C sta checkout --detach FETCH_HEAD && test "$(git -C sta rev-parse HEAD)" = "$STA_REV" && \
+    cmake -S sta -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF -DCUDD_DIR=/opt/cudd && \
+    cmake --build build --parallel 4 --target sta
+
+FROM ubuntu:24.04
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libstdc++6 libtcl8.6 zlib1g libfmt9 && rm -rf /var/lib/apt/lists/*
+COPY --from=build /src/build/sta /usr/local/bin/sta
+RUN sta -version
 ENTRYPOINT ["sta", "-no_init", "-exit"]

@@ -23,10 +23,11 @@ The current changes affect halt handling, SRAM organization, activation rounding
 
 ## Shared-host workflow
 
-Run these jobs on a provisioned Linux worker from the repository root. Use a fresh checkout for each job. The project needs GNU Make, C/C++, uv, curl, Verilator 5, Icarus Verilog, Verible and Yosys with ABC. Timing also needs Docker and the ICsprout55 libraries. Keep the jobs serial within a checkout because some targets share images.
+Run these jobs on a provisioned Linux worker from the repository root. Use a fresh checkout for each job. The project needs GNU Make, C/C++, uv, curl, Verilator ≥ 5.054, Icarus Verilog ≥ 13, Verible and Yosys ≥ 0.71 with ABC. Timing also needs Docker and the ICsprout55 libraries. Keep the jobs serial within a checkout because some targets share images.
 
 ```sh
 make -C full env
+make -C full toolchain
 make -C full verify
 make -C full verify-real
 make -C full ics55

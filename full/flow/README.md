@@ -4,11 +4,22 @@ The implementation target is **ICsprout55 v2 SC9T BASIC SVT**. The 667-bit `ds_s
 
 ## Shared Linux worker
 
-Use a clean checkout and record the Git SHA, Yosys/ABC and OpenSTA versions and all return codes. Prerequisites include Python 3.11+, uv, Docker, curl, Yosys with yosys-config, ABC and network access. The baseline used Yosys 0.65 and OpenSTA 2.0.17.
+Use a clean checkout and record the Git SHA, Yosys/ABC and OpenSTA versions and all return codes. Prerequisites include Python 3.11+, uv, Docker, curl, Yosys with yosys-config, ABC and network access. The historical baseline used Yosys 0.65, Verilator 5.048 and OpenSTA 2.0.17. The new worker requirements are Yosys ≥ 0.71, Verilator ≥ 5.054, Icarus ≥ 13 and Verible (preferred v0.0-4318-g18044dc8). The [container](Dockerfile.sta) builds [OpenSTA 3eb8c695](https://github.com/The-OpenROAD-Project/OpenSTA/commit/3eb8c695ffd3e65eba8ff7c9db072f0cc51351fc) and pinned CUDD from source. Worker qualification is pending.
+
+If Yosys or Verilator is missing, the Linux worker can build both with the optional script below. Use a fresh prefix with CMake ≥ 3.28, C++ compiler, git, gawk, autoconf, make, flex, bison, Python, Perl, help2man, pkg-config, Tcl, zlib, readline, libffi and libfl development packages. Install Icarus and Verible separately.
+
+```sh
+export SIMHOST_TOOLS="$HOME/ds1214-tools-071"
+sh full/flow/simhost-tools.sh
+export PATH="$SIMHOST_TOOLS/bin:$PATH"
+unset VERILATOR_ROOT
+```
+
+Archive `full/build/eda-versions.txt` and `full/build/ics55/opensta-version.txt` with each run.
 
 ```sh
 make -C full env
-make -C full structural
+make -C full toolchain structural
 make -C full ics55
 full/build/venv/bin/python full/flow/timing.py --require 250
 full/build/venv/bin/python full/flow/timing.py --require 500
@@ -17,9 +28,9 @@ full/build/venv/bin/python full/flow/timing.py --require 500
 Preserve failures at each frequency. The flow saves the CSV before applying the requested gate. Run the two stricter checks separately even when the preceding gate fails. Stop and investigate missing or malformed reports.
 
 1. [ics55.py](ics55.py) downloads the pinned [ICsprout55 release](https://github.com/openecos-projects/icsprout55-pdk/releases/tag/v2-2026.10.28) into the ignored build area and checks the archive and three Liberty digests. Review the [official usage terms](https://github.com/openecos-projects/icsprout55-pdk) before use. Keep licensed libraries, views and layouts out of the public repository.
-2. [block.sh](block.sh) checks for the Yosys Brent–Kung LCU map and maps each block once against TT. ABC targets 1,800 ps with BUFX2 drive and 5 fF load. [cells.py](cells.py) expands X0P5 exclusions and audits the resulting cell types. Inspect the actual mapped critical paths, since ABC can restructure the prefix network.
+2. [block.sh](block.sh) checks for the Yosys Brent–Kung LCU map and maps each block once against TT. ABC targets 1,800 ps with BUFX2 drive and 5 fF load. [cells.py](cells.py) excludes X0P5 and CLK-prefixed cells from ordinary logic and audits the resulting cell types. Inspect the actual mapped critical paths, since ABC can restructure the prefix network.
 3. [OpenSTA](block.tcl) analyzes the same block netlist at SS 1.08 V 125 °C, TT 1.20 V 25 °C and FF 1.32 V −40 °C at periods of 10, 4 and 2 ns. The [SDC](block.sdc) uses ideal clocks, setup/hold uncertainties 0.10/0.03 ns, input delays 0.30/0.10 ns, output delays 0.30/−0.05 ns, input transition 0.05 ns and 5 fF load. No false paths or multicycle exceptions are declared.
-4. [timing.py](timing.py) requires all 63 reports for seven blocks, or 72 with dense. It checks setup, hold, TNS, warnings and unconstrained endpoints against known constants. These estimates use default switching activity. Report them separately from activity-based power.
+4. [timing.py](timing.py) requires all 63 reports for seven blocks, or 72 with dense. It requires setup and hold slack and both TNS reports. Warnings and unconstrained endpoints fail the run, with no constant-pin exceptions. These estimates use default switching activity. Report them separately from activity-based power.
 
 ## Memory integration
 
