@@ -8,6 +8,8 @@ using Model=Vds_soc_burst;
 using Model=Vds_soc_axi;
 #endif
 #include <array>
+#include <algorithm>
+#include <vector>
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -113,7 +115,18 @@ int main(int argc,char **argv)try{
     uint64_t addr=0,data=0,reads=0,writes=0,tokens=0,n=0;
     unsigned mask=0;
     uint64_t weight_reads=0;
-    const bool profile=std::getenv("DS_PROFILE")!=nullptr;
+    const char *profile_flag=std::getenv("DS_PROFILE");
+    const bool profile=profile_flag && !std::strcmp(profile_flag,"1");
+    // The diagnostic block-0 ELF encodes the phase in spare progress bits.
+    // Sample the external buses at boundaries before counting the next edge.
+    struct Boundary {
+        unsigned phase;
+        uint64_t cycles, reads, writes, bursts, beats;
+    };
+    std::vector<Boundary> boundaries;
+#ifndef DS_BURST
+    constexpr uint64_t bursts=0,beats=0,first=0,last=0;
+#endif
     uint32_t previous=~0u;
     const char *columns=std::getenv("DS_LOGITS");
     std::ofstream logits;
@@ -127,7 +140,8 @@ int main(int argc,char **argv)try{
     for(;n<limit && !t.halted && !t.trap;n++){
         if(profile && previous!=t.progress){
             previous=t.progress;
-            std::cerr<<"pos="<<(previous>>8)<<" layer="<<(previous&255)
+            if(snapshot)boundaries.push_back({previous>>28,n,reads,writes,bursts,beats});
+            std::cerr<<"pos="<<((previous>>8)&0xfffff)<<" layer="<<(previous&255)
                      <<" cycles="<<n<<" reads="<<reads<<" writes="<<writes;
 #ifdef DS_BURST
             std::cerr<<" beats="<<beats<<" bursts="<<bursts;
@@ -247,6 +261,39 @@ int main(int argc,char **argv)try{
     if(snapshot){
         ok=t.progress==1 && !t.trap && !t.halted && !t.status && !tokens;
         if(ok){
+            if(profile){
+                // The last boundary is the entry to layer 1. The preceding
+                // intervals partition [0,n), even when a phase is revisited.
+                static const char *names[]={"boot_embedding","hc_attn","norm","index_compress",
+                    "quant8","wq_a","wq_b","wkv","attention_heads","wo_a","wo_b",
+                    "expand","hc_ffn","moe_gate","moe_experts","logits"};
+                std::array<Boundary,16> sums{};
+                std::array<uint64_t,16> windows{};
+                for(size_t k=1;k<boundaries.size();k++){
+                    auto a=boundaries[k-1],b=boundaries[k];
+                    auto &r=sums[a.phase];
+                    r.cycles+=b.cycles-a.cycles;
+                    r.reads+=b.reads-a.reads;
+                    r.writes+=b.writes-a.writes;
+                    r.bursts+=b.bursts-a.bursts;
+                    r.beats+=b.beats-a.beats;
+                    if(beats){
+                        auto lo=std::max(first,a.cycles),hi=std::min(last+1,b.cycles);
+                        if(hi>lo)windows[a.phase]+=hi-lo;
+                    }
+                }
+                std::ofstream csv(std::string(argv[1])+"/phases.csv");
+                csv<<"phase,cycles,percent,reads,writes,bursts,beats,bus_window,beat_rate\n";
+                for(size_t i=0;i<sums.size();i++){
+                    const auto &r=sums[i];
+                    if(!r.cycles)continue;
+                    csv<<names[i]<<','<<r.cycles<<','<<100.*r.cycles/n<<','<<r.reads<<','
+                       <<r.writes<<','<<r.bursts<<','<<r.beats<<','<<windows[i]<<','
+                       <<(windows[i]?double(r.beats)/windows[i]:0.)<<'\n';
+                }
+                csv.close();
+                if(!csv)throw std::runtime_error("phase CSV write failed");
+            }
             std::ofstream out(std::string(argv[1])+"/state.bin",std::ios::binary);
             for(auto &page:pages)if(page.first<(1ULL<<14)){
                 out.seekp(page.first<<12);

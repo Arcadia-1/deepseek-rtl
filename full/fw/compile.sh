@@ -6,6 +6,7 @@ case "$1" in
   small) defs=-DREDUCED ;;
   probe) defs=-DPROBE ;;
   moe-probe) defs=-DMOE_PROBE ;;
+  profile) defs=-DDS_PROFILE_PHASES ; strip= ;;
   symbols) defs= ; strip= ;;
   release) defs= ;;
   *) exit 2 ;;

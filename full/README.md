@@ -34,6 +34,16 @@ make verify-real
 
 The [regression work order](https://github.com/Arcadia-1/deepseek-rtl/issues/22) lists the evidence required for acceptance.
 
+### Block 0 profiling
+
+After `make verify-real`, run the following from `full/` on the shared worker.
+
+```sh
+DS_PROFILE=1 DS_BURST=1 build/venv/bin/python tests/layer0.py
+```
+
+This replay builds a separate unstripped `profile.elf` with phase markers in progress bits 31–28. The release firmware has no markers. The simulator records cycles, percentage, Lite transactions, bursts, beats and the overlap of each phase with the global burst window in `build/layer0/phases.csv`. The test requires all 15 phase categories and checks that the counters add up to the run totals. Use the uninstrumented run for performance acceptance. The diagnostic counts include marker instructions and MMIO stalls. To profile the compact port, unset `DS_BURST` and save the previous CSV first.
+
 ## Full checkpoint on a large worker
 
 The 48 raw shards and three support files require about 510.31 GB. Leave space for images, traces and temporary files. The [deployment utility](deploy/run.py) checks [file sizes and SHA-256 digests](deploy/files.json). A complete check reads the entire checkpoint. Existing files that fail validation are preserved for inspection. Downloads resume from adjacent `.part` files.

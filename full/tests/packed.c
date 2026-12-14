@@ -33,7 +33,45 @@ static void reference(float *x,int n,int group){
     }
 }
 
+static int hot_paths(void){
+    u32 seed=1214;
+    _Alignas(4) unsigned char src[80],dst[80];
+    for(int j=0;j<80;j++)src[j]=(unsigned char)(j*37);
+    for(int a=0;a<4;a++)for(int b=0;b<4;b++)for(int n=0;n<=64;n++){
+        for(int j=0;j<80;j++)dst[j]=0xcd;
+        if(ds_memcpy(dst+a,src+b,n)!=dst+a)return 10;
+        for(int j=0;j<80;j++)
+            if(dst[j]!=(j>=a && j<a+n ? src[j-a+b] : 0xcd))return 11;
+        if(ds_memset(dst+a,0x1a5,n)!=dst+a)return 12;
+        for(int j=0;j<80;j++)
+            if(dst[j]!=(j>=a && j<a+n ? 0xa5 : 0xcd))return 13;
+    }
+    for(int trial=0;trial<1024;trial++){
+        float a[32],ref[32],m=.0001f;
+        float sum=1.f+trial*.625f,inv=1.f/sum;
+        for(int i=0;i<32;i++){
+            seed=1664525u*seed+1013904223u;
+            float z=val((seed&0x807fffff)|((u32)((trial+i)%254)<<23));
+            if(i==0)z=-0.f;
+            a[i]=ref[i]=z;
+            if(ab(z)>m)m=ab(z);
+            if(bits(normalize_bf(z,sum,inv))!=bits(bf(z/sum)))return 14;
+            float edge=val(0x3f808000u+(u32)(i-16))*sum;
+            if(bits(normalize_bf(edge,sum,inv))!=bits(bf(edge/sum)))return 15;
+        }
+        float scale=val(bits(m/448.f)&0x7f800000);
+        if(scale*448<m)scale*=2;
+        quant8(a,32);
+        for(int i=0;i<32;i++)
+            if(bits(a[i])!=bits(e4(ref[i]/scale)*scale))return 16;
+    }
+    puts("PASS aligned and unaligned memory, FP8 scales and BF16 normalization");
+    return 0;
+}
+
 int main(void){
+    int failed=hot_paths();
+    if(failed)return failed;
     u32 seed=1214;
     for(int src=0;src<4;src++){
         for(int i=0;i<(1<<20);i++){

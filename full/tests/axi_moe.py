@@ -47,13 +47,15 @@ if got.shape!=(5120,):
 np.testing.assert_array_equal(got,np.fromfile(ROOT.parent/'reports/rtl-output.bf16','<u2'))
 if os.getenv('DS_CURRENT_ORACLE'):
     np.testing.assert_array_equal(got,np.fromfile(ROOT.parent/'build/rtl-output.bf16','<u2'))
-    print('PASS comparison with this checkout’s standalone checkpoint replay')
+    print('PASS comparison with the current standalone checkpoint replay')
 print('PASS AXI MoE, 5120 outputs matched historical BF16 reference, SHA256',hashlib.sha256(got.tobytes()).hexdigest())
 if os.getenv('DS_BURST'):
     # Report useful matrix bytes separately from padded AXI transactions.
     # Missing performance targets must remain visible after functional success.
     def counter(name):
-        match=re.search(rf'\b{name}=(\d+)\b',p.stderr)
+        summary='\n'.join(line for line in p.stderr.splitlines()
+                          if line.startswith(('AXI cycles=', 'Burst latency=')))
+        match=re.search(rf'\b{name}=(\d+)\b',summary)
         if not match or not int(match[1]):
             raise ValueError(f'missing or zero AXI counter {name}')
         return int(match[1])

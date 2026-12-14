@@ -1,11 +1,31 @@
 // Freestanding RV32IM inference firmware. No host math callbacks or libc.
 #include "model.h"
+#ifdef DS_PROFILE_PHASES
+// Diagnostic ELF only. Bits 27:0 retain the position and layer protocol.
+static u32 profile_layer;
+#define PHASE(id) do { IO[3]=profile_layer|((u32)(id)<<28); } while(0)
+#else
+#define PHASE(id) ((void)0)
+#endif
+typedef u32 alias_word __attribute__((__may_alias__));
 void *memcpy(void *dst,const void *src,unsigned n){
-    for(unsigned i=0;i<n;i++) ((unsigned char*)dst)[i]=((const unsigned char*)src)[i];
+    unsigned char *d=dst;
+    const unsigned char *s=src;
+    if(!(((uintptr_t)d|(uintptr_t)s)&3)){
+        while(n>=4){
+            *(alias_word*)d=*(const alias_word*)s;
+            d+=4;s+=4;n-=4;
+        }
+    }
+    while(n--)*d++=*s++;
     return dst;
 }
 void *memset(void *dst,int b,unsigned n){
-    for(unsigned i=0;i<n;i++) ((unsigned char*)dst)[i]=b;
+    unsigned char *d=dst;
+    while(n && ((uintptr_t)d&3)){*d++=(unsigned char)b;n--;}
+    u32 word=0x01010101u*(unsigned char)b;
+    while(n>=4){*(alias_word*)d=word;d+=4;n-=4;}
+    while(n--)*d++=(unsigned char)b;
     return dst;
 }
 static float invsqrt(float x){
@@ -47,13 +67,36 @@ static float e4(float x){
     }
     return x<0?-t:t;
 }
+// The fast path only changes the exponent of normal binary32 values.
+// Keep IEEE rounding at underflow, overflow and non-finite boundaries.
+static inline float shift_scale(float x,int delta,float scale,int divide){
+    u32 u=bits(x);
+    int e=(u>>23)&255;
+    if((unsigned)(e-1)<254 && (unsigned)(e+delta-1)<254)
+        return val(u+((u32)delta<<23));
+    if(!(u<<1))return x;
+    return divide ? x/scale : x*scale;
+}
+static inline float normalize_bf(float x,float sum,float inv){
+    // One rounded reciprocal and product can perturb the last binary32
+    // bits. Near a BF16 midpoint use the original single division.
+    float approx=x*inv;
+    u32 b=bits(approx);
+    if((((b>>23)&255)-1u)>=254 || ((b&65535)-0x7ffcu)<=8u)
+        return bf(x/sum);
+    return bf(approx);
+}
 static void quant8(float *x,int n){
     for(int i=0;i<n;i+=32){
         float m=.0001f;
         for(int j=i;j<i+32;j++) if(ab(x[j])>m)m=ab(x[j]);
         float scale=val(bits(m/448.f)&0x7f800000);
         if(scale*448<m)scale*=2;
-        for(int j=i;j<i+32;j++)x[j]=e4(x[j]/scale)*scale;
+        int delta=(int)(bits(scale)>>23)-127;
+        for(int j=i;j<i+32;j++){
+            float code=e4(shift_scale(x[j],-delta,scale,1));
+            x[j]=shift_scale(code,delta,scale,0);
+        }
     }
 }
 static u32 encode8(float a);
@@ -80,12 +123,16 @@ static void quant4(float *x,int n,int group,volatile u32 *dst){
                 scales=0;
             }
         }
+        // E4M3 scales and powers of two represent every scaled midpoint
+        // exactly. Use positive float bit order, retaining even-code ties.
+        static const float mid[7]={.25f,.75f,1.25f,1.75f,2.5f,3.5f,5.f};
+        u32 threshold[7];
+        for(int k=0;k<7;k++)threshold[k]=bits(mid[k]*s);
         u32 word=0;
         for(int j=i;j<i+group;j++){
-            int k=0; float v=ab(x[j])/s;
+            int k=0; u32 v=bits(x[j])&0x7fffffff;
             while(k<7){
-                float mid=(fp4[k]+fp4[k+1])*.5f;
-                if(v<mid || (v==mid && !(k&1)))break;
+                if(v<threshold[k] || (v==threshold[k] && !(k&1)))break;
                 k++;
             }
             if(dst){
@@ -147,15 +194,18 @@ static void alternate_gate(const Layer*l,const float*x){
         for(int k=0;k<32;k++)if(ab(x[j+k])>m)m=ab(x[j+k]);
         float scale=val(bits(m/448.f)&0x7f800000);
         if(scale*448<m)scale*=2;
+        int delta=(int)(bits(scale)>>23)-127;
         IO[29]=bits(scale)>>23;
         for(int k=0;k<32;k+=8){
             u64 word=0;
-            for(int b=0;b<8;b++)word|=(u64)encode8(x[j+k+b]/scale)<<(8*b);
+            for(int b=0;b<8;b++)
+                word|=(u64)encode8(shift_scale(x[j+k+b],-delta,scale,1))<<(8*b);
             IO[28]=word>>32;IO[10]=(u32)word;
         }
     }
 }
 static u32 dispatch(const Layer*l,float*y){
+    PHASE(14);
     for(int p=0;p<7;p++){
         int e=IO[12]&511;
         if(e>384 || (e==384)!=(p==6)) stop(0x181);
@@ -168,6 +218,7 @@ static u32 dispatch(const Layer*l,float*y){
     return IO[15];
 }
 static void moe(const Layer*l,const float*x,float*y){
+    PHASE(13);
     int wide=0;
     for(int j=0;j<H;j++)if(ab(x[j])>=32)wide=1;
     if(!wide){
@@ -182,6 +233,7 @@ static void moe(const Layer*l,const float*x,float*y){
         if(!e)return;
         if(!(e&16))stop(0x100|e);
     }
+    PHASE(13);
     alternate_gate(l,x);
     u32 err=dispatch(l,y);
     if(err)stop(0x100|err);
@@ -298,6 +350,7 @@ static void compress(const Layer*l,int pos,int src){
     write_cache(l,src,pos>>pair,pos-pair);
 }
 static void attention(const Layer*l,int layer,int pos){
+    PHASE(3);
     int src=layer<2?-1:layer<8?0:layer<14?1:layer<20?2:3;
     int local=pos+1<WIN?pos+1:WIN;
     int count=src<0?0:(pos+1)/(src==3?1:2);
@@ -305,14 +358,20 @@ static void attention(const Layer*l,int layer,int pos){
                      layer==24||layer==28||layer==32||layer==36;
     if(index_source && count>KEEP)linear(l->iw,x,iw,IH,H,BF16,1);
     if(layer==2||layer==8||layer==14||layer==20)compress(l,pos,src);
-    quant8(x,H);
-    linear(l->qa,x,qr,Q,H,FP8,1); norm(qr,Q,l->qn);quant8(qr,Q);
+    PHASE(4);quant8(x,H);
+    PHASE(5);linear(l->qa,x,qr,Q,H,FP8,1);
+    PHASE(2);norm(qr,Q,l->qn);
+    PHASE(4);quant8(qr,Q);
+    PHASE(3);
     if(index_source)select_slots(l,layer,src,pos,count);
     if(count>KEEP)count=KEEP;
-    linear(l->qb,qr,q,N*D,Q,FP8,1);
+    PHASE(6);linear(l->qb,qr,q,N*D,Q,FP8,1);
     float *w=window[layer][pos%WIN];
-    linear(l->kv,x,w,D,H,FP8,1); norm(w,D,l->kn);
-    rotate(w,D,pos,src>=0,0); quant8(w,D);
+    PHASE(7);linear(l->kv,x,w,D,H,FP8,1);
+    PHASE(2);norm(w,D,l->kn);
+    PHASE(8);rotate(w,D,pos,src>=0,0);
+    PHASE(4);quant8(w,D);
+    PHASE(8);
     const float* slots[WIN+KEEP];
     for(int i=0;i<local;i++)slots[i]=window[layer][(pos+1-local+i)%WIN];
     for(int i=0;i<count;i++)slots[i+local]=gather[i];
@@ -334,16 +393,19 @@ static void attention(const Layer*l,int layer,int pos){
             float prob=bf(a);
             for(int j=0;j<D;j++)res[j]+=prob*slots[i][j];
         }
-        for(int j=0;j<D;j++)res[j]=bf(res[j]/sum);
+        float inv_sum=1.f/sum;
+        for(int j=0;j<D;j++)res[j]=normalize_bf(res[j],sum,inv_sum);
         rotate(res,D,pos,src>=0,1);
     }
-    quant8(o,N*D);
+    PHASE(4);quant8(o,N*D);
+    PHASE(9);
     for(int g=0;g<G;g++){
         const int width=N*D/G;
         Tensor group={l->oa.w+g*O*width,l->oa.s+g*(O/32)*(width/32)};
         linear(group,o+g*width,low+g*O,O,width,FP8,1);
     }
-    quant8(low,G*O);linear(l->ob,low,y,H,G*O,FP8,1);
+    PHASE(4);quant8(low,G*O);
+    PHASE(10);linear(l->ob,low,y,H,G*O,FP8,1);
 }
 static int step(int pos,int need_logits){
     const Model*m=MODEL;
@@ -354,12 +416,22 @@ static int step(int pos,int need_logits){
     for(int i=0;i<4;i++)pre[i]=i==0;
     for(int i=0;i<LAYERS;i++){
         IO[3]=(pos<<8)|i;
+#ifdef DS_PROFILE_PHASES
+        profile_layer=(pos<<8)|i;
+#endif
         const Layer*l=m->layer+i;
         if(i==1 || i==14)engram(l,i==14,pos);
-        mix(l->hc[0]);norm(x,H,l->norm[0]);attention(l,i,pos);expand();
-        mix(l->hc[1]);norm(x,H,l->norm[1]);moe(l,x,y);expand();
+        PHASE(1);mix(l->hc[0]);
+        PHASE(2);norm(x,H,l->norm[0]);
+        attention(l,i,pos);
+        PHASE(11);expand();
+        PHASE(12);mix(l->hc[1]);
+        PHASE(2);norm(x,H,l->norm[1]);
+        moe(l,x,y);
+        PHASE(11);expand();
     }
     if(!need_logits)return 0;
+    PHASE(15);
     collapse();norm(x,H,m->norm);linear(m->head,x,(float*)logits,V,H,BF16,0);
     int best=0;
     for(int j=1;j<V;j++) if(logits[j]>logits[best])best=j;

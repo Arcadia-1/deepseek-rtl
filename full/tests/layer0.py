@@ -5,9 +5,11 @@ The simulator stops at the layer-1 boundary. Compare RAM with independent
 NumPy computations, never injecting the expected hidden state into the DUT.
 """
 import hashlib
+import csv
 import json
 import os
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
@@ -25,6 +27,8 @@ from checkpoint import routing
 
 root=ROOT/'build/layer0'
 audit=ROOT/'build/audit'
+profile=os.getenv('DS_PROFILE')=='1'
+executable=ROOT/'build'/('profile.elf' if profile else 'release.elf')
 hashes=json.loads((ROOT/'tests/layer0-ranges.json').read_text())
 regions={tuple(map(int,key.split('-'))):root/key for key in hashes}
 _,base,_,name,_=list(layout())[2]
@@ -51,10 +55,14 @@ def prepare():
     ram={'tensors.bin':0x4000000,'map.bin':0x5100000,'hash.bin':0x5200000,
          'prompt.bin':0x5800000,'rope.bin':0x20000000}
     assert struct.unpack_from('<I',(audit/'prompt.bin').read_bytes(),12)[0]==0
-    for file,addr,data in segments(ROOT/'build/release.elf'):
-        assert (audit/file).read_bytes()==data
-        ram[file]=addr
     lines=[f'R {addr} ../audit/{file}' for file,addr in ram.items()]
+    for file,addr,data in segments(executable):
+        if profile:
+            (root/file).write_bytes(data)
+            lines.append(f'R {addr} {file}')
+        else:
+            assert (audit/file).read_bytes()==data
+            lines.append(f'R {addr} ../audit/{file}')
     _,embed,_,shard,_=list(layout())[1]
     start,table=header(ROOT/'build/headers'/shard)
     first=start+table['embed.weight']['data_offsets'][0]
@@ -69,9 +77,9 @@ def prepare():
 
 def symbols():
     # Require identical load segments before using a separate, unstripped
-    # symbol table. No fixed linker addresses or debug hooks in the firmware.
-    elf=ROOT/'build/symbols.elf'
-    if list(segments(elf))!=list(segments(ROOT/'build/release.elf')):
+    # symbol table. The diagnostic ELF carries its own symbols.
+    elf=executable if profile else ROOT/'build/symbols.elf'
+    if not profile and list(segments(elf))!=list(segments(executable)):
         raise ValueError('symbol ELF differs from release')
     d=elf.read_bytes()
     offset=struct.unpack_from('<I',d,32)[0]
@@ -197,17 +205,46 @@ def compare(table):
     report('FFN input',actual_x,x,.005)
     report('FFN output',actual_y,y,.005)
     report('Next pre',read('pre',4),pre,.001)
-    report('Block output',read('residual',20480).reshape(4,5120),end,.005)
+    report('Block output',read('residual',20480).reshape(4,5120),end,.00047)
     # Separate bit-model check isolates the FFN from the attention error.
     fixed,chosen=moe(actual_x,True)
     assert sorted(ids)==sorted(chosen)
     np.testing.assert_array_equal(fixed,actual_y)
-    print('PASS full-width BOS block 0, release ELF, 5120/5120 FFN values match the fixed specification at observed input')
+    kind='instrumented' if profile else 'release'
+    print(f'PASS full-width BOS block 0, {kind} ELF, 5120/5120 FFN values match the fixed specification at observed input')
+
+def check_profile(log):
+    with (root/'phases.csv').open() as f:
+        rows=list(csv.DictReader(f))
+    expected=set('boot_embedding hc_attn norm index_compress quant8 wq_a wq_b wkv '
+                 'attention_heads wo_a wo_b expand hc_ffn moe_gate moe_experts'.split())
+    if len(rows)!=len(expected) or {r['phase'] for r in rows}!=expected:
+        raise ValueError('missing or duplicate block-0 phase markers')
+    totals={}
+    for line in log.splitlines():
+        if line.startswith(('AXI cycles=', 'Burst latency=')):
+            totals.update((k,int(v)) for k,v in re.findall(r'(\w+)=(\d+)',line))
+    for field in ('cycles','reads','writes','bursts','beats','bus_window'):
+        value=sum(int(row[field]) for row in rows)
+        actual=totals.get(field)
+        if not os.getenv('DS_BURST') and field in ('bursts','beats','bus_window'):
+            actual=0
+        if value!=actual:
+            raise ValueError(f'phase {field} sum {value} differs from AXI total {actual}')
+    print((root/'phases.csv').read_text(),end='')
+    print('PASS phase sums match AXI totals. Instrumented cycles include marker overhead.')
 
 if __name__=='__main__':
+    if profile:
+        subprocess.run(['make','PYTHON='+sys.executable,'build/profile.elf'],cwd=ROOT,check=True)
+        (root/'phases.csv').unlink(missing_ok=True)
     prepare()
     table=symbols()
     (root/'state.bin').unlink(missing_ok=True)
-    subprocess.run([ROOT/('build/burst/Vds_soc_burst' if os.getenv('DS_BURST') else 'build/axi/Vds_soc_axi'),root,'--capture-layer0'],cwd=ROOT.parent,
-                   check=True,env=dict(os.environ,DS_LIMIT='2500000000'))
+    result=subprocess.run([ROOT/('build/burst/Vds_soc_burst' if os.getenv('DS_BURST') else 'build/axi/Vds_soc_axi'),root,'--capture-layer0'],cwd=ROOT.parent,
+                          stderr=subprocess.PIPE if profile else None,text=True,
+                          env=dict(os.environ,DS_LIMIT='2500000000'))
+    if profile:print(result.stderr,file=sys.stderr,end='')
+    result.check_returncode()
+    if profile:check_profile(result.stderr)
     compare(table)
