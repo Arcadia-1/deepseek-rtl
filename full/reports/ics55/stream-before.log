@@ -1,0 +1,89 @@
+OpenSTA 2.0.17 GITDIR-NOT Copyright (c) 2019, Parallax Software, Inc.
+License GPLv3: GNU GPL version 3 <http://gnu.org/licenses/gpl.html>
+
+This is free software, and you are free to change and redistribute it
+under certain conditions; type `show_copying' for details.
+This program comes with ABSOLUTELY NO WARRANTY; for details type `show_warranty'.
+Warning: There are 7 unconstrained endpoints.
+  araddr[0]
+  araddr[1]
+  araddr[2]
+  araddr[3]
+  araddr[4]
+  arburst[0]
+  arburst[1]
+Startpoint: _19456_ (rising edge-triggered flip-flop clocked by core)
+Endpoint: _19163_ (rising edge-triggered flip-flop clocked by core)
+Path Group: core
+Path Type: max
+
+    Delay      Time   Description
+-------------------------------------------------------------
+   0.0000    0.0000   clock core (rise edge)
+   0.0000    0.0000   clock network delay (ideal)
+   0.0000    0.0000 ^ _19456_/CK (DFFQX1_9TSVT)
+   0.1940    0.1940 ^ _19456_/Q (DFFQX1_9TSVT)
+   0.0565    0.2505 v _08953_/Y (NOR2X0P5_9TSVT)
+   0.0919    0.3424 v _08954_/Y (NOR4BX0P5_9TSVT)
+   0.2333    0.5757 ^ _08955_/Y (AOI21X0P5_9TSVT)
+   0.2608    0.8365 v _09150_/Y (CLKNAND2X0P5_9TSVT)
+   0.2171    1.0535 v _16539_/Y (OR2X0P5_9TSVT)
+   0.1825    1.2360 ^ _16540_/Y (NOR2X0P5_9TSVT)
+   0.1250    1.3610 v _16545_/Y (CLKNAND2X0P5_9TSVT)
+  16.5951   17.9560 ^ _16546_/Y (NOR3X0P5_9TSVT)
+   0.0000   17.9560 ^ _19163_/E (EDFFQX1_9TSVT)
+            17.9560   data arrival time
+
+  10.0000   10.0000   clock core (rise edge)
+   0.0000   10.0000   clock network delay (ideal)
+  -0.1000    9.9000   clock uncertainty
+   0.0000    9.9000   clock reconvergence pessimism
+             9.9000 ^ _19163_/CK (EDFFQX1_9TSVT)
+  -7.3866    2.5134   library setup time
+             2.5134   data required time
+-------------------------------------------------------------
+             2.5134   data required time
+           -17.9560   data arrival time
+-------------------------------------------------------------
+           -15.4426   slack (VIOLATED)
+
+
+Startpoint: _19622_ (rising edge-triggered flip-flop clocked by core)
+Endpoint: arlen[0] (output port clocked by core)
+Path Group: core
+Path Type: min
+
+    Delay      Time   Description
+-------------------------------------------------------------
+   0.0000    0.0000   clock core (rise edge)
+   0.0000    0.0000   clock network delay (ideal)
+   0.0000    0.0000 ^ _19622_/CK (DFFQX1_9TSVT)
+   0.1894    0.1894 ^ _19622_/Q (DFFQX1_9TSVT)
+   0.0000    0.1894 ^ arlen[0] (out)
+             0.1894   data arrival time
+
+   0.0000    0.0000   clock core (rise edge)
+   0.0000    0.0000   clock network delay (ideal)
+   0.0300    0.0300   clock uncertainty
+   0.0000    0.0300   clock reconvergence pessimism
+   0.0500    0.0800   output external delay
+             0.0800   data required time
+-------------------------------------------------------------
+             0.0800   data required time
+            -0.1894   data arrival time
+-------------------------------------------------------------
+             0.1094   slack (MET)
+
+
+worst slack -15.4426
+tns -7785.7358
+Group                   Internal   Switching     Leakage       Total
+                           Power       Power       Power       Power
+--------------------------------------------------------------------
+Sequential           2.09724e-03 2.30166e-05 5.39143e-05 2.17417e-03  61.6%
+Combinational        1.05405e-03 2.40149e-04 5.96357e-05 1.35384e-03  38.4%
+Macro                0.00000e+00 0.00000e+00 0.00000e+00 0.00000e+00   0.0%
+Pad                  0.00000e+00 0.00000e+00 0.00000e+00 0.00000e+00   0.0%
+--------------------------------------------------------------------
+Total                3.15128e-03 2.63160e-04 1.13550e-04 3.52799e-03 100.0%
+                           89.3%        7.5%        3.2%

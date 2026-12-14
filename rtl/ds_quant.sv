@@ -1,86 +1,118 @@
-// Collect 32 signed Q10.24 values, round through BF16, emit four E4M3FN
-// words with a common UE8M0 scale. The consumer always accepts these words.
-module ds_quant(
-    input wire clk, rst_n, push,
-    input wire [4:0] pos,
-    input wire signed [33:0] sample,
-    output wire emit, finished,
-    output wire [71:0] word
+// Input is signed Q10.24. Alternate banks let the next 32 activations
+// accumulate while the previous group drains. The minimum W1/W3 interval
+// is eight clocks per sample. The native front end waits for finished.
+module ds_quant (
+    input logic clk,
+    input logic rst_n,
+    input logic push,
+    input logic [4:0] pos,
+    input logic signed [33:0] sample,
+    output logic emit,
+    output logic finished,
+    output logic [71:0] word
 );
-    function automatic [5:0] leading_bit(input [32:0] a);
-        integer n;
+    function automatic [32:0] rne(input logic [32:0] a, input logic [5:0] cut);
+        logic [32:0] trunc, low, half;
         begin
-            leading_bit=0;
-            for (n=0;n<33;n=n+1) if (a[n]) leading_bit=n[5:0];
+            trunc = a >> cut;
+            low   = a & ((33'd1 << cut) - 1'b1);
+            half  = 33'd1 << (cut - 1'b1);
+            rne   = trunc + {32'd0, cut != 0 && (low > half || (low == half && trunc[0]))};
         end
     endfunction
-    function automatic [32:0] rne(input [32:0] a, input [5:0] s);
-        reg [32:0] trunc, half, rem;
-        begin
-            trunc=a>>s;
-            half=33'b1<<(s-1'b1);
-            rem=a-(trunc<<s);
-            rne=trunc+{32'b0,(s!=0 && (rem>half || (rem==half && trunc[0])))};
-        end
-    endfunction
-    function automatic [32:0] as_bf16(input [32:0] a);
-        reg [5:0] p, cut;
-        begin
-            p=leading_bit(a);
-            cut=(p>7) ? p-6'd7 : 0;
-            as_bf16=rne(a,cut)<<cut;
-        end
-    endfunction
-    // t = 24 + ceil(log2(max(amax,1e-4)/448)). Minimum t=2.
-    function automatic [5:0] step(input [32:0] a);
-        integer n;
-        begin
-            step=2;
-            for (n=2;n<24;n=n+1) if (a>(33'd448<<n)) step=n[5:0]+1'b1;
-        end
-    endfunction
-    function automatic [6:0] as_fp8(input [32:0] a, input [5:0] t);
-        reg [5:0] p, s;
-        reg [32:0] m;
-        reg [32:0] code;
-        begin
-            p=leading_bit(a);
-            // Subnormals and exponent field 1 have the same spacing.
-            s=(p+6'd6>t) ? p+6'd6 : t;
-            m=(s<9) ? a<<(6'd9-s) : rne(a,s-6'd9);
-            code=({27'b0,(s-t)}<<3)+m;
-            // Zero has no leading bit. For very small scales, a fabricated
-            // lead of 0 would otherwise introduce a nonzero exponent.
-            as_fp8=(a==0) ? 7'd0 : (code>126) ? 7'd126 : code[6:0];
-        end
-    endfunction
-    reg [33:0] buf32[0:31];
-    reg [32:0] peak;
-    reg [5:0] t;
-    reg [4:0] rd;
-    reg busy;
-    reg [55:0] packed_low;
-    wire [32:0] mag=sample[33] ? -sample[32:0] : sample[32:0];
-    wire [32:0] bf=as_bf16(mag);
-    wire [32:0] next_peak=(pos==0 || bf>peak) ? bf : peak;
-    wire [33:0] elem=buf32[rd];
-    wire [7:0] byte_val={elem[33],as_fp8(elem[32:0],t)};
-    assign emit=busy && (&rd[2:0]);
-    assign finished=busy && (&rd);
-    assign word={8'd103+{2'b0,t},byte_val,packed_low};
-    always @(posedge clk) begin
+    logic [32:0] mag, value, bf, peak;
+    logic [5:0] cut, scale;
+    logic [4:0] p0, p1, p2, read_pos, pack_pos;
+    logic [2:0] pipe, signs;
+    logic writing, reading, drain, scan, pack_valid;
+    logic [55:0] packed_low;
+    wire  [ 5:0] lead = ds_pkg::msb64({31'd0, mag});
+    wire  [ 5:0] high = ds_pkg::msb64({31'd0, peak});
+    wire  [ 5:0] base = high > 10 ? high - 6'd8 : 6'd2;
+    wire  [33:0] element;
+    ds_sram_dp #(
+        .Width(34),
+        .Depth(64)
+    ) samples (
+        .clk(clk),
+        .we (pipe[2]),
+        .wa ({writing, p2}),
+        .wd ({signs[2], bf}),
+        .re (scan),
+        .ra ({reading, read_pos}),
+        .rd (element)
+    );
+
+    // E4M3FN. Subnormals and exponent field one have identical spacing.
+    wire [5:0] pos_plus_six = ds_pkg::msb64({31'd0, element[32:0]}) + 6'd6;
+    logic [5:0] spacing;
+    logic [33:0] sample_q;
+    logic [32:0] mant;
+    logic [5:0] biased_exp;
+    logic nonzero, negative, convert_valid, round_valid;
+    logic [4:0] convert_pos, round_pos;
+    wire [32:0] code = ({27'b0, biased_exp} << 3) + mant;
+    wire [7:0] encoded = {negative, !nonzero ? 7'd0 : code > 126 ? 7'd126 : code[6:0]};
+
+    always_ff @(posedge clk) begin
         if (!rst_n) begin
-            busy<=0; rd<=0; peak<=0;
-        end else if (push) begin
-            buf32[pos]<={sample[33],bf};
-            peak<=next_peak;
-            if (&pos) begin
-                t<=step(next_peak); rd<=0; busy<=1;
+            pipe <= 0;
+            peak <= 0;
+            writing <= 0;
+            reading <= 0;
+            scan <= 0;
+            drain <= 0;
+            read_pos <= 0;
+            pack_valid <= 0;
+            convert_valid <= 0;
+            round_valid <= 0;
+            emit <= 0;
+            finished <= 0;
+        end else begin
+            pipe <= {pipe[1:0], push};
+            signs <= {signs[1:0], sample[33]};
+            p0 <= pos;
+            p1 <= p0;
+            p2 <= p1;
+            if (push) mag <= sample[33] ? -sample[32:0] : sample[32:0];
+            if (pipe[0]) begin
+                value <= mag;
+                cut   <= lead > 7 ? lead - 6'd7 : 0;
             end
-        end else if (busy) begin
-            packed_low<={byte_val,packed_low[55:8]};
-            rd<=rd+1'b1;
-            if (&rd) busy<=0;
+            if (pipe[1]) bf <= rne(value, cut) << cut;
+            if (pipe[2] && (p2 == 0 || bf > peak)) peak <= bf;
+            drain <= pipe[2] && (&p2);
+            if (pipe[2] && (&p2)) begin
+                reading <= writing;
+                writing <= !writing;
+            end
+            if (drain) begin
+                scale <= base + {5'd0, peak > (33'd448 << base)};
+                scan <= 1;
+                read_pos <= 0;
+            end else if (scan) begin
+                read_pos <= read_pos + 1'b1;
+                if (&read_pos) scan <= 0;
+            end
+            pack_valid <= scan;
+            pack_pos <= read_pos;
+            convert_valid <= pack_valid;
+            convert_pos <= pack_pos;
+            sample_q <= element;
+            spacing <= pos_plus_six > scale ? pos_plus_six : scale;
+            round_valid <= convert_valid;
+            round_pos <= convert_pos;
+            biased_exp <= spacing-scale;
+            mant <= spacing < 9 ? sample_q[32:0] << (6'd9-spacing) :
+                    rne(sample_q[32:0],spacing-6'd9);
+            nonzero <= |sample_q[32:0];
+            negative <= sample_q[33];
+            emit <= round_valid && (&round_pos[2:0]);
+            finished <= round_valid && (&round_pos);
+            if (round_valid) begin
+                packed_low <= {encoded, packed_low[55:8]};
+                word <= {8'd103 + {2'd0, scale}, encoded, packed_low};
+            end
         end
     end
 endmodule

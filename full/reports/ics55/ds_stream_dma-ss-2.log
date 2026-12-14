@@ -1,0 +1,115 @@
+OpenSTA 2.0.17 GITDIR-NOT Copyright (c) 2019, Parallax Software, Inc.
+License GPLv3: GNU GPL version 3 <http://gnu.org/licenses/gpl.html>
+
+This is free software, and you are free to change and redistribute it
+under certain conditions; type `show_copying' for details.
+This program comes with ABSOLUTELY NO WARRANTY; for details type `show_warranty'.
+Warning: There are 20 unconstrained endpoints.
+  read_bytes[1]
+  read_bytes[2]
+  stream_bytes[17]
+  stream_bytes[18]
+  stream_bytes[19]
+  stream_bytes[20]
+  stream_bytes[21]
+  stream_bytes[22]
+  stream_bytes[23]
+  stream_bytes[24]
+  stream_bytes[25]
+  stream_bytes[26]
+  stream_bytes[27]
+  stream_bytes[28]
+  stream_bytes[29]
+  stream_bytes[30]
+  stream_bytes[31]
+  stream_bytes[32]
+  stream_bytes[33]
+  stream_bytes[34]
+Startpoint: _6260_ (rising edge-triggered flip-flop clocked by core)
+Endpoint: _6131_ (rising edge-triggered flip-flop clocked by core)
+Path Group: core
+Path Type: max
+
+    Delay      Time   Description
+-------------------------------------------------------------
+   0.0000    0.0000   clock core (rise edge)
+   0.0000    0.0000   clock network delay (ideal)
+   0.0000    0.0000 ^ _6260_/CK (DFFQX1_9TSVT)
+   0.2017    0.2017 ^ _6260_/Q (DFFQX1_9TSVT)
+   0.1404    0.3421 v _3219_/Y (NAND4X1_9TSVT)
+   0.1380    0.4801 v _3222_/Y (OA21X1_9TSVT)
+   0.1287    0.6088 v _3223_/Y (NAND4BX2_9TSVT)
+   0.1844    0.7932 ^ _3224_/Y (NOR4BX2_9TSVT)
+   0.1809    0.9742 v _3225_/Y (NAND4X1_9TSVT)
+   0.2207    1.1949 ^ _3226_/Y (NOR4BX1_9TSVT)
+   0.2613    1.4562 ^ _3227_/Y (AND4X0P5_9TSVT)
+   0.2026    1.6588 ^ _3228_/Y (AND4X2_9TSVT)
+   0.1286    1.7874 v _3229_/Y (NAND4X2_9TSVT)
+   0.1946    1.9820 ^ _3230_/Y (NOR4BX2_9TSVT)
+   0.2203    2.2023 ^ _3231_/Y (AND4X2_9TSVT)
+   0.1870    2.3893 ^ _3232_/Y (AND4X2_9TSVT)
+   0.2129    2.6022 ^ _3233_/Y (AND4X0P5_9TSVT)
+   0.2320    2.8342 ^ _3234_/Y (AND4X0P5_9TSVT)
+   0.2162    3.0504 ^ _3235_/Y (AND4X0P5_9TSVT)
+   0.1561    3.2066 v _3236_/Y (NAND4X0P5_9TSVT)
+   0.1310    3.3376 ^ _3238_/Y (NOR2X0P5_9TSVT)
+   0.1890    3.5266 v _4438_/Y (XNOR2X1_9TSVT)
+   0.1137    3.6404 v _4445_/Y (OA21X1_9TSVT)
+   0.0724    3.7127 ^ _4451_/Y (MOAI22X0P5_9TSVT)
+   0.0000    3.7127 ^ _6131_/D (EDFFQX1_9TSVT)
+             3.7127   data arrival time
+
+   2.0000    2.0000   clock core (rise edge)
+   0.0000    2.0000   clock network delay (ideal)
+  -0.1000    1.9000   clock uncertainty
+   0.0000    1.9000   clock reconvergence pessimism
+             1.9000 ^ _6131_/CK (EDFFQX1_9TSVT)
+  -0.1931    1.7069   library setup time
+             1.7069   data required time
+-------------------------------------------------------------
+             1.7069   data required time
+            -3.7127   data arrival time
+-------------------------------------------------------------
+            -2.0058   slack (VIOLATED)
+
+
+Startpoint: _6267_ (rising edge-triggered flip-flop clocked by core)
+Endpoint: scale[0] (output port clocked by core)
+Path Group: core
+Path Type: min
+
+    Delay      Time   Description
+-------------------------------------------------------------
+   0.0000    0.0000   clock core (rise edge)
+   0.0000    0.0000   clock network delay (ideal)
+   0.0000    0.0000 ^ _6267_/CK (DFFQX1_9TSVT)
+   0.1603    0.1603 ^ _6267_/Q (DFFQX1_9TSVT)
+   0.0940    0.2543 ^ ds_buf_4138/Y (BUFX1_9TSVT)
+   0.0000    0.2543 ^ scale[0] (out)
+             0.2543   data arrival time
+
+   0.0000    0.0000   clock core (rise edge)
+   0.0000    0.0000   clock network delay (ideal)
+   0.0300    0.0300   clock uncertainty
+   0.0000    0.0300   clock reconvergence pessimism
+   0.0500    0.0800   output external delay
+             0.0800   data required time
+-------------------------------------------------------------
+             0.0800   data required time
+            -0.2543   data arrival time
+-------------------------------------------------------------
+             0.1743   slack (MET)
+
+
+worst slack -2.0058
+tns -1309.5875
+Group                   Internal   Switching     Leakage       Total
+                           Power       Power       Power       Power
+--------------------------------------------------------------------
+Sequential           5.70846e-03 5.01438e-05 2.86929e-05 5.78729e-03  78.8%
+Combinational        1.26127e-03 2.76755e-04 2.10468e-05 1.55907e-03  21.2%
+Macro                0.00000e+00 0.00000e+00 0.00000e+00 0.00000e+00   0.0%
+Pad                  0.00000e+00 0.00000e+00 0.00000e+00 0.00000e+00   0.0%
+--------------------------------------------------------------------
+Total                6.96970e-03 3.26899e-04 4.97391e-05 7.34634e-03 100.0%
+                           94.9%        4.4%        0.7%

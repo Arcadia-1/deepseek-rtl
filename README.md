@@ -8,34 +8,35 @@
 
 ## 主要功能
 
-- **读取模型权重**　通过 64 位 AXI4-Lite 接口访问外部存储器，按层读取官方 48 个权重分片中的矩阵和量化比例。
+- **读取模型权重**　主机配置分片地址。高速版通过 256 位 AXI4 突发读端口取矩阵，另用 64 位 AXI4-Lite 端口访问程序、工作 RAM、标量和量化比例。
 - **执行全部 40 层计算**　完成词嵌入、归一化、Engram、残差混合和注意力计算，维护滑动窗口与压缩 KV 缓存，按需检索历史位置。
 - **执行混合专家推理**　每层从 384 个路由专家中选出 6 个，与 1 个共享专家共同计算。专用数据通路处理 FP4 和 FP8 权重及矩阵乘加。
 - **逐步生成回答**　先处理完整提示词，再从 129,280 个词表项中选出得分最高的 token，将它作为下一步输入，直到遇到结束标记或达到生成长度上限。
 
 ## 当前进度
 
-[芯片顶层](full/rtl/ds_soc_axi.sv)已通过 FPGA 逻辑综合，[片上固件](full/fw/main.c)已在 RTL 仿真中运行。使用官方权重和真实 BOS 输入，发布版固件已在 AXI 仿真中执行完整的第 0 层，20,480 个残差元素相对 NumPy 参考的 L2 误差为 0.0469%。缩宽模型另已跑完 40 层。**尚未用约 510 GB 的完整权重生成文本，也未完成芯片物理实现和时序签核。** 数值精度和测试范围见[验证报告](full/reports/README.md)。
+推荐从[高速版顶层](full/rtl/ds_soc_burst.sv)和[推理固件](full/fw/main.c)开始。高速版和[紧凑版](full/rtl/ds_soc_axi.sv)均通过了 Yosys XC7 逻辑综合。用官方权重和真实 BOS 运行第 0 层，高速版 RTL 仿真消耗 311,407,952 个周期，比本版紧凑实现减少 33.8%。20,480 项残差对独立浮点参考的相对 L2 误差为 0.04689%。缩宽随机模型另跑通了 40 层、三个位置。
 
-[芯片接口与存储器布局](full/hardware.md) · [部署](full/README.md) · [验证数据](full/reports/README.md) · [模型资料](docs/model-research.md) · [MoE 子系统](README-moe.md)
+**完整模型生成和整片频率尚未验证。** 全量权重约 510 GB。现有 8 路专家阵列和 RV32IM 软件浮点仍限制吞吐。[ICsprout55](full/flow/README.md) 采用 100 MHz 作为首档目标、500 MHz 作为挑战目标，已测的是标准单元模块综合后时序。全片还需要 SRAM/ROM 宏、物理实现和签核。
+
+[验证结果与限制](full/reports/README.md) · [内存与启动](full/hardware.md) · [部署](full/README.md) · [模型资料](docs/model-research.md) · [MoE 子系统](README-moe.md)
 
 ## 从源码构建
 
-从仓库根目录执行。工具包括 GNU Make、C/C++ 编译器、uv、Verilator 5、Icarus Verilog 和带 ABC 的 Yosys。以下命令无需完整权重。最后两条会下载官方元数据和选定权重，需 curl 和支持 HTTP Range 的网络。
+从仓库根目录执行。需要 GNU Make、C/C++ 编译器、uv、Verilator 5、Icarus Verilog 和带 ABC 的 Yosys。
 
 ```sh
 make -C full env
-make -C full chip
-make -C full smoke index-test
-make -C full boot-test
-make -C full layer0
+make -C full chip dense-wide-test burst-test burst-proof structural
+make -C full smoke index-test burst-synth
 ```
 
-- `chip` 编译全宽固件，运行 lint、稠密引擎与 CPU 缓存测试、AXI 定向测试和有界形式验证，再用 [Yosys 脚本](full/axi.ys) 综合。输出在 `full/build/release.elf` 和 `full/build/soc_axi_xc7.v`。可查看[预构建文件](full/prebuilt/)。
-- `smoke` 在随机反压下用独立 NumPy 计算检查 128 个词表分数和两个生成 ID。测试数据只在 [tests](full/tests/) 产生。发布入口遇到缺失或损坏的检查点会报错。
-- `boot-test` 先检查真实 BOS 嵌入和第一层查询投影，再用发布固件验证缺失矩阵的错误处理。独立的全宽 MoE 验证可用 `make checkpoint PYTHON=full/build/venv/bin/python`。
-- `layer0` 用约 302 MB 官方数据检查全宽第 0 层。另可用 `make -C full axi-moe` 检查全宽专家 DMA 和计算通路。详见[运行说明](full/README.md)。
-- 根目录 `Makefile` 只构建独立 MoE 核心。整机的构建、运行与验证使用 `full/Makefile`。
+- `chip` 构建全宽固件和紧凑版网表。`burst-synth` 生成高速版 XC7 网表。可直接检查[预构建文件](full/prebuilt/)。
+- `smoke` 用独立 NumPy 计算核对缩宽模型的 128 个词表分数及两个生成 ID。发布入口遇到缺失或损坏的权重会失败。
+- 安装 Verible 后可运行 `make -C full verify` 完成离线设计回归、数值对照、逻辑综合、局部 SAT 和独立 MoE 通用网表回仿。
+- `make -C full verify-real` 用 curl 范围下载并校验官方元数据及选定权重，逐项运行两版 AXI 验证。只测高速版用 `make -C full burst-check`。
+- `make -C full ics55` 需要 Docker 和网络，生成三角时序、面积和估算功耗表。`make -C full ecp5` 另需 nextpnr-ecp5。约束、未通过项和复现方法见[实现流程](full/flow/README.md)。
+- 根目录的 Makefile 仅面向独立 MoE 核。
 
 ## 接入完整权重
 
@@ -44,6 +45,8 @@ make -C full layer0
 ```sh
 cd full
 build/venv/bin/python deploy/run.py image --root /data/ds1214 --prompt '你好' --new 1
+# 在大容量主机上逐周期运行高速版
+build/venv/bin/python deploy/run.py burst --root /data/ds1214 --prompt '你好' --new 1
 ```
 
 加载系统须提供外部存储器、控制器及 PHY、复位与时钟、token 接收端。当前支持单序列纯文本贪心推理，未实现片上视觉编码器和 DSpark。完整权重逐周期仿真会非常慢。[部署文档](full/README.md) 也提供独立的官方 GPU 入口。GPU 执行不经过 RTL。

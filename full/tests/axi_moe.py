@@ -9,7 +9,7 @@ import numpy as np
 ROOT=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(ROOT/'deploy'),str(ROOT.parent/'tests')]
 from image import segments,header
-from physical import layout
+from physical import layout,program
 from checkpoint import REV,stimulus,fetch
 
 work=ROOT/'build/axi-moe'
@@ -30,9 +30,10 @@ for filename,addr,data in segments(ROOT/'build/moe-probe.elf'):
     (work/filename).write_bytes(data)
     lines.append(f'R {addr} {filename}')
 stimulus().astype('<f4').tofile(work/'x.bin')
+program(work)
 (work/'axi.txt').write_text('\n'.join(lines)+'\n')
 print('Verified',len(items),'official layer 0 tensors. Synthetic BF16 input.',flush=True)
-p=subprocess.run([ROOT/'build/axi/Vds_soc_axi',work],cwd=ROOT.parent,
+p=subprocess.run([ROOT/('build/burst/Vds_soc_burst' if os.getenv('DS_BURST') else 'build/axi/Vds_soc_axi'),work],cwd=ROOT.parent,
                  env=dict(os.environ,DS_LIMIT='450000000'),capture_output=True,text=True)
 print(p.stderr.strip())
 p.check_returncode()

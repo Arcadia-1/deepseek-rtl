@@ -12,6 +12,9 @@ assert ref.shape==actual.shape==(2,64)
 assert np.isfinite(actual).all()
 err=np.linalg.norm(actual-ref,axis=1)/np.linalg.norm(ref,axis=1)
 math=expected(work,hardware=False)
+# Keep the independently evaluated math baseline in the same F32 format
+# as the passive RAM trace. All prefixes must agree before comparing rows.
+math.astype('<f4').tofile(work/'math.f32')
 print('Mathematical MoE, greedy',math.argmax(1).tolist(),'relative L2',np.linalg.norm(actual-math,axis=1)/np.linalg.norm(math,axis=1))
 print('Hardware MoE spec, greedy',ref.argmax(1).tolist(),'RTL',tokens,'relative L2',err)
 assert (err<1e-6).all(),err

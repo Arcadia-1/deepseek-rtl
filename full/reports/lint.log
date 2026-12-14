@@ -1,0 +1,24 @@
+build/venv/bin/python deploy/physical.py --check
+PASS 48 shards, RAM below 0x800000000, exclusive end 0x7ed00f6df0
+build/venv/bin/python tests/physical_test.py
+PASS physical map: 528-byte configuration round trip, relocation, exact 40-bit limit, 10 invalid layouts
+verilator --lint-only --x-initial unique --x-assign unique -Wno-TIMESCALEMOD -Wno-PINMISSING -Wno-DECLFILENAME --top-module ds_soc_axi ../rtl/ds_pkg.sv ../rtl/ds_sram_dp.sv vendor/picorv32.v rtl/ds_axi_bridge.sv rtl/ds_axi_stream.sv rtl/ds_cpu_cache.sv rtl/ds_dense.sv rtl/ds_soc.sv rtl/ds_soc_axi.sv rtl/ds_soc_burst.sv rtl/ds_stream_dma.sv rtl/ds_weight_map.sv ../rtl/ds_bf_round.sv ../rtl/ds_chip.sv ../rtl/ds_dot8.sv ../rtl/ds_moe.sv ../rtl/ds_quant.sv ../rtl/ds_rom.sv ../rtl/ds_swiglu.sv
+- V e r i l a t i o n   R e p o r t: Verilator 5.048 2026-04-26 rev vUNKNOWN-built20260426
+- Verilator: Built from 2.520 MB sources in 27 modules, into 0.857 MB in 3 C++ files needing 0.000 MB
+- Verilator: Walltime 0.249 s (elab=0.061, cvt=0.117, bld=0.000); cpu 0.181 s on 1 threads; allocated 32.109 MB
+verilator --lint-only -Wall --top-module ds_cpu_cache ../rtl/ds_pkg.sv ../rtl/ds_sram_dp.sv rtl/ds_cpu_cache.sv
+- V e r i l a t i o n   R e p o r t: Verilator 5.048 2026-04-26 rev vUNKNOWN-built20260426
+- Verilator: Built from 0.068 MB sources in 4 modules, into 0.024 MB in 3 C++ files needing 0.000 MB
+- Verilator: Walltime 0.009 s (elab=0.001, cvt=0.003, bld=0.000); cpu 0.009 s on 1 threads; allocated 10.125 MB
+verilator --lint-only -Wall --top-module ds_dense ../rtl/ds_pkg.sv ../rtl/ds_sram_dp.sv rtl/ds_dense.sv
+- V e r i l a t i o n   R e p o r t: Verilator 5.048 2026-04-26 rev vUNKNOWN-built20260426
+- Verilator: Built from 0.075 MB sources in 4 modules, into 0.183 MB in 3 C++ files needing 0.000 MB
+- Verilator: Walltime 0.035 s (elab=0.005, cvt=0.022, bld=0.000); cpu 0.034 s on 1 threads; allocated 13.609 MB
+verilator --lint-only -Wall --top-module ds_stream_dma rtl/ds_stream_dma.sv
+- V e r i l a t i o n   R e p o r t: Verilator 5.048 2026-04-26 rev vUNKNOWN-built20260426
+- Verilator: Built from 0.038 MB sources in 2 modules, into 0.040 MB in 3 C++ files needing 0.000 MB
+- Verilator: Walltime 0.013 s (elab=0.003, cvt=0.006, bld=0.000); cpu 0.011 s on 1 threads; allocated 10.359 MB
+verilator --lint-only -Wall --top-module ds_axi_bridge ../rtl/ds_pkg.sv ../rtl/ds_sram_dp.sv rtl/ds_axi_bridge.sv rtl/ds_weight_map.sv
+- V e r i l a t i o n   R e p o r t: Verilator 5.048 2026-04-26 rev vUNKNOWN-built20260426
+- Verilator: Built from 0.095 MB sources in 5 modules, into 0.029 MB in 3 C++ files needing 0.000 MB
+- Verilator: Walltime 0.012 s (elab=0.001, cvt=0.005, bld=0.000); cpu 0.012 s on 1 threads; allocated 10.500 MB

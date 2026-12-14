@@ -1,0 +1,35 @@
+verilator --cc --exe --build -j 4 -O3 --x-initial unique --x-assign unique -Wno-TIMESCALEMOD -Wno-PINMISSING -Wno-DECLFILENAME -CFLAGS -DDS_BURST --top-module ds_soc_burst -Mdir build/burst ../rtl/ds_pkg.sv ../rtl/ds_sram_dp.sv vendor/picorv32.v rtl/ds_axi_bridge.sv rtl/ds_axi_stream.sv rtl/ds_cpu_cache.sv rtl/ds_dense.sv rtl/ds_soc.sv rtl/ds_soc_axi.sv rtl/ds_soc_burst.sv rtl/ds_stream_dma.sv rtl/ds_weight_map.sv ../rtl/ds_bf_round.sv ../rtl/ds_chip.sv ../rtl/ds_dot8.sv ../rtl/ds_moe.sv ../rtl/ds_quant.sv ../rtl/ds_rom.sv ../rtl/ds_swiglu.sv "<full>/sim/axi.cpp" >build/burst-cc.log 2>&1 || { tail -25 build/burst-cc.log; exit 1; }
+build/venv/bin/python deploy/run.py audit --root build
++ make PYTHON=<full>/build/venv/bin/python build/release.elf
+make[1]: `build/release.elf' is up to date.
++ <full>/build/venv/bin/python <full>/deploy/image.py --raw <full>/build/metadata --headers <full>/build/headers --out <full>/build/audit --prompt 你好，请介绍自己。 --new 64
+validated 93378 required tensors in 48 shards
+40 layers, 47363 descriptors, token map 129280 -> 99092 prompt [0, 128803, 30594, 303, 2788, 6657, 1330, 320, 128804, 128822]
+HEADER AUDIT ONLY. No runnable memory manifest emitted.
+DS_TEST_RESTART=1 DS_BURST=1 build/venv/bin/python tests/probe.py --axi
+embed.weight 10240 d1226f4f5eddd940a83c541d8b06ec19cf8c8111d759276710868d6e7ba21242
+layers.0.attn_norm.weight 10240 13b97924715cab3c2689fcb87bf787154154a2713e4db13d56d93fc9b393739c
+layers.0.attn.wq_a.weight 6553600 6d7fa547f6dccd83bb8e009d20c38d2fb29d3e2244e8296bf198f9c1cc91c4ad
+layers.0.attn.wq_a.scale 6400 38560efaffe5b411a7f262bb4962de716b1b4af6c040d53f22de3e58df4fc8d8
+PASS top-level config fault, IRQ and soft clear before boot
+AXI cycles=12424318 reads=28097 writes=151590 tokens=11520 halted=1 status=0 trap=0
+Burst latency=30..80 bursts=12801 beats=204801 peak_pending=16 partial_fixture_beats=2 bus_window=228122
+PASS Q-A matrix payload=6553600 window=228122 bytes/cycle=28.728 utilization=89.777%
+PASS BOS -> RMSNorm -> dynamic E4M3 -> 1280x5120 wq_a rms_relative_l2= 0.0002289792464580387 quantized_mismatches= 0 projection_relative_l2= 0.0 FP32_equal= 1280
+DS_BURST=1 build/venv/bin/python tests/axi_moe.py
+Verified 44 official layer 0 tensors. Synthetic BF16 input.
+AXI cycles=49535093 reads=982094 writes=24333 tokens=5120 halted=1 status=0 trap=0
+Burst latency=30..80 bursts=352640 beats=4615040 peak_pending=16 partial_fixture_beats=15 bus_window=48356540
+PASS AXI MoE, 5120 outputs matched standalone hardware, BF16 SHA256 15dfa6560a33e007f238ec01f996abb1b31bc95c547891938f17911781405f69
+DS_BURST=1 build/venv/bin/python tests/layer0.py
+Verified BOS and 19 layer 0 ranges, bytes 301669848
+AXI cycles=311407952 reads=1583260 writes=3136349 tokens=0 halted=0 status=0 trap=0
+Burst latency=30..80 bursts=607630 beats=8694670 peak_pending=16 partial_fixture_beats=12 bus_window=248022473
+Captured work RAM on entry to layer 1, position 0
+Mathematical selection [250, 165, 104, 71, 215, 31, 384]
+FFN input relative L2 0.000146640641, equal 5106/5120
+FFN output relative L2 0.000407964902, equal 5021/5120
+Next pre relative L2 9.0361618e-06, equal 0/4
+Block output relative L2 0.000468920433, equal 20233/20480
+Fixed-point selection [250, 165, 104, 215, 71, 31, 384]
+PASS full-width BOS block 0, release ELF, 5120/5120 FFN values match the fixed specification at observed input

@@ -1,0 +1,123 @@
+OpenSTA 2.0.17 GITDIR-NOT Copyright (c) 2019, Parallax Software, Inc.
+License GPLv3: GNU GPL version 3 <http://gnu.org/licenses/gpl.html>
+
+This is free software, and you are free to change and redistribute it
+under certain conditions; type `show_copying' for details.
+This program comes with ABSOLUTELY NO WARRANTY; for details type `show_warranty'.
+Warning: There is 1 unconstrained endpoint.
+  _20484_/D
+Startpoint: gate[3] (input port clocked by core)
+Endpoint: _20446_ (rising edge-triggered flip-flop clocked by core)
+Path Group: core
+Path Type: max
+
+    Delay      Time   Description
+-------------------------------------------------------------
+   0.0000    0.0000   clock core (rise edge)
+   0.0000    0.0000   clock network delay (ideal)
+   0.3000    0.3000 v input external delay
+   0.0000    0.3000 v gate[3] (in)
+   0.2849    0.5849 v _13514_/Y (OR4X1_9TSVT)
+   0.1723    0.7571 ^ _13515_/Y (NOR4X1_9TSVT)
+   0.1123    0.8695 v _13516_/Y (NAND2BX1_9TSVT)
+   0.2833    1.1528 v _13517_/Y (OR4X1_9TSVT)
+   0.1235    1.2763 ^ _13518_/Y (NOR3X1_9TSVT)
+   0.0956    1.3719 v _13519_/Y (NAND2BX1_9TSVT)
+   0.2680    1.6399 v _13520_/Y (OR4X0P5_9TSVT)
+   0.1247    1.7646 ^ _13521_/Y (NOR3X1_9TSVT)
+   0.0961    1.8607 v _13522_/Y (NAND2BX1_9TSVT)
+   0.2812    2.1419 v _13523_/Y (OR4X1_9TSVT)
+   0.1384    2.2803 ^ _13524_/Y (NOR3X1_9TSVT)
+   0.0971    2.3774 v _13525_/Y (NAND2BX1_9TSVT)
+   0.1192    2.4965 ^ _13526_/Y (NOR3X1_9TSVT)
+   0.1038    2.6003 v _13527_/Y (NAND2BX1_9TSVT)
+   0.2703    2.8706 v _13528_/Y (OR4X0P5_9TSVT)
+   0.1511    3.0218 v _13529_/Y (OR2X1_9TSVT)
+   0.0915    3.1133 ^ _13530_/Y (NOR2X1_9TSVT)
+   0.0781    3.1914 v _13532_/Y (NAND2X1_9TSVT)
+   0.1511    3.3425 v _13533_/Y (OR2X1_9TSVT)
+   0.0841    3.4267 ^ _13534_/Y (NOR2X2_9TSVT)
+   0.0989    3.5255 v _13537_/Y (NAND3X1_9TSVT)
+   0.1410    3.6665 v _13539_/Y (NAND2BX1_9TSVT)
+   0.2763    3.9428 v _13540_/Y (OR4X0P5_9TSVT)
+   0.1079    4.0507 ^ _13541_/Y (NOR2X1_9TSVT)
+   0.0854    4.1361 v _13543_/Y (NAND2X1_9TSVT)
+   0.1026    4.2386 ^ _13549_/Y (NOR2X0P5_9TSVT)
+   0.2141    4.4528 v _13558_/Y (NAND4X0P5_9TSVT)
+   0.2107    4.6635 ^ _13579_/Y (OAI31X0P5_9TSVT)
+   0.0816    4.7451 v _13607_/Y (NOR2X0P5_9TSVT)
+   0.1638    4.9089 ^ _13608_/Y (NOR4BX0P5_9TSVT)
+   0.2448    5.1538 ^ _13609_/Y (AND4X0P5_9TSVT)
+   0.1255    5.2793 ^ _13650_/Y (NOR2BX0P5_9TSVT)
+   0.1166    5.3959 ^ _13651_/Y (OR2X1_9TSVT)
+   0.0611    5.4570 v _13652_/Y (AOI31X2_9TSVT)
+   0.1441    5.6011 ^ _16847_/Y (NOR2X1_9TSVT)
+   0.1578    5.7589 ^ _16952_/Y (BUFX1_9TSVT)
+   0.1168    5.8757 v _17008_/Y (NOR2X0P5_9TSVT)
+   0.1911    6.0668 ^ _17009_/Y (NOR2X0P5_9TSVT)
+   0.1157    6.1825 v _17010_/Y (NOR2X0P5_9TSVT)
+   0.0940    6.2764 ^ _17786_/Y (CLKNAND2X0P5_9TSVT)
+   0.1079    6.3844 v _17960_/Y (AOI31X0P5_9TSVT)
+   0.1581    6.5425 ^ _17961_/Y (AOI211X0P5_9TSVT)
+   0.1062    6.6487 v _17962_/Y (CLKNAND2X0P5_9TSVT)
+   0.1509    6.7996 ^ _17968_/Y (AOI222X1_9TSVT)
+   0.1480    6.9477 v _17975_/Y (OAI211X0P5_9TSVT)
+   0.2102    7.1579 v _18008_/Y (AO221X1_9TSVT)
+   0.0000    7.1579 v _20446_/D (EDFFQX1_9TSVT)
+             7.1579   data arrival time
+
+  10.0000   10.0000   clock core (rise edge)
+   0.0000   10.0000   clock network delay (ideal)
+  -0.1000    9.9000   clock uncertainty
+   0.0000    9.9000   clock reconvergence pessimism
+             9.9000 ^ _20446_/CK (EDFFQX1_9TSVT)
+  -0.1583    9.7417   library setup time
+             9.7417   data required time
+-------------------------------------------------------------
+             9.7417   data required time
+            -7.1579   data arrival time
+-------------------------------------------------------------
+             2.5838   slack (MET)
+
+
+Startpoint: start (input port clocked by core)
+Endpoint: _20429_ (rising edge-triggered flip-flop clocked by core)
+Path Group: core
+Path Type: min
+
+    Delay      Time   Description
+-------------------------------------------------------------
+   0.0000    0.0000   clock core (rise edge)
+   0.0000    0.0000   clock network delay (ideal)
+   0.1000    0.1000 ^ input external delay
+   0.0000    0.1000 ^ start (in)
+   0.0830    0.1830 ^ ds_buf_11426/Y (BUFX4_9TSVT)
+   0.0000    0.1830 ^ _20429_/E (EDFFQX1_9TSVT)
+             0.1830   data arrival time
+
+   0.0000    0.0000   clock core (rise edge)
+   0.0000    0.0000   clock network delay (ideal)
+   0.0300    0.0300   clock uncertainty
+   0.0000    0.0300   clock reconvergence pessimism
+             0.0300 ^ _20429_/CK (EDFFQX1_9TSVT)
+   0.0073    0.0373   library hold time
+             0.0373   data required time
+-------------------------------------------------------------
+             0.0373   data required time
+            -0.1830   data arrival time
+-------------------------------------------------------------
+             0.1457   slack (MET)
+
+
+worst slack 2.5838
+tns 0.0000
+Group                   Internal   Switching     Leakage       Total
+                           Power       Power       Power       Power
+--------------------------------------------------------------------
+Sequential           6.30050e-04 2.38128e-05 1.09324e-05 6.64796e-04   6.4%
+Combinational        8.76166e-03 8.22708e-04 7.78462e-05 9.66222e-03  93.6%
+Macro                0.00000e+00 0.00000e+00 0.00000e+00 0.00000e+00   0.0%
+Pad                  0.00000e+00 0.00000e+00 0.00000e+00 0.00000e+00   0.0%
+--------------------------------------------------------------------
+Total                9.39170e-03 8.46520e-04 8.87784e-05 1.03270e-02 100.0%
+                           90.9%        8.2%        0.9%

@@ -31,15 +31,15 @@ make report        # verify + 生成 build/verification.html
 | Icarus RTL 手算用例 | 全 1 输入、零门控矩阵、特殊偏置、单位投影。32 个结果均为 1.875 | [RTL 日志](reports/smoke.log) |
 | Verilator 接口回归 | 11 组、5,952 行输出，0 不一致。另有 4 个非法维度、一次中途复位、7 个异常注入 | [日志](reports/regression.log) |
 | Yosys SAT | BF16 舍入误差界和编码一致性、复位后一个零激活块的结果和有效时刻均通过 | [证明日志](reports/prove.log) |
-| Yosys 通用网表 | 保留存储器、逻辑映射到通用门。Icarus 回放手算用例，输出与 20,261 周期均一致 | [网表仿真](reports/post.log) · [单元统计](reports/generic-stat.txt) |
-| Yosys XC7 | `check -assert` 通过，估计 7,133 LC、11 DSP48E1、25 RAMB36E1 | [映射统计](reports/stat.txt) · [完整综合日志](reports/synth.log) |
+| Yosys 通用网表 | 保留存储器、逻辑映射到通用门。Icarus 回放手算用例，输出与 17,116 周期均一致 | [网表仿真](reports/post.log) · [单元统计](reports/generic-stat.txt) |
+| Yosys XC7 | `check -assert` 通过，估计 6,076 LC、11 DSP48E1、23 RAMB36E1 | [映射统计](reports/stat.txt) · [完整综合日志](reports/synth.log) |
 | 官方权重全尺寸回放 | 384×5,120 门控，7 组 5,120→2,304→5,120 专家，5,120 个 Q24 累加值和 BF16 编码全部匹配定点模型 | [仿真日志](reports/full.log) · [误差统计](reports/metrics.json) |
 
-门级回仿针对保留存储器的通用门网表，无时延标注。XC7 映射独立运行，综合警告涉及小数组寄存器展开和存储器原语端口宽度调整。未做器件布局布线、静态时序收敛、功耗分析、板测或 ASIC 签核。形式验证仅针对上述局部性质。
+门级回仿针对保留存储器的通用门网表，无时延标注。XC7 映射独立运行，综合警告涉及小数组寄存器展开和存储器原语端口宽度调整。此独立核未做单独器件布局布线或板测，集成版 FPGA 布线和 ICsprout55 模块评估见[实现报告](full/flow/README.md)。形式验证仅针对上述局部性质。
 
 ### 如何解释精度
 
-输入为 `numpy.random.default_rng(1214).standard_normal(5120)` 转 BF16。门控权重、文本偏置和 7 个专家的投影权重、比例来自发布检查点。RTL 依次请求 **99、246、366、137、14、311** 和共享专家 384，前六项与浮点参考排序一致。仿真在零外部等待下完成 32,936,960 次输入握手，耗时 33,333,998 个周期。计数从命令握手后开始。
+输入为 `numpy.random.default_rng(1214).standard_normal(5120)` 转 BF16。门控权重、文本偏置和 7 个专家的投影权重、比例来自发布检查点。RTL 依次请求 **99、246、366、137、14、311** 和共享专家 384，前六项与浮点参考排序一致。仿真在零外部等待下完成 32,936,960 次输入握手，耗时 32,986,051 个周期。计数从命令握手后开始。
 
 [NumPy 参考](tests/vectors.py) 走两条数值路径。第一条按规格对每个 32 元素块独立计算、舍入和累加，逐位检查 RTL 的请求 ID、系数、Q24 结果和 BF16 编码。第二条以浮点数学函数计算路由和激活，按 FP8/FP4 码本解码，使用高精度分块求和和 BF16 投影边界。第二条没有运行官方 GPU 内核。
 

@@ -1,12 +1,18 @@
-mkdir -p build
-verilator --lint-only --top-module ds_chip -Wall rtl/ds_bf_round.sv rtl/ds_chip.sv rtl/ds_dot8.sv rtl/ds_moe.sv rtl/ds_quant.sv rtl/ds_swiglu.sv >build/lint.log 2>&1 || { cat build/lint.log; exit 1; }
-PASS Verilator -Wall
-iverilog -g2012 -s smoke -o build/smoke tests/smoke.sv rtl/ds_bf_round.sv rtl/ds_chip.sv rtl/ds_dot8.sv rtl/ds_moe.sv rtl/ds_quant.sv rtl/ds_swiglu.sv
+verilator --lint-only --top-module ds_chip -Wall rtl/ds_pkg.sv rtl/ds_bf_round.sv rtl/ds_chip.sv rtl/ds_dot8.sv rtl/ds_moe.sv rtl/ds_quant.sv rtl/ds_rom.sv rtl/ds_sram_dp.sv rtl/ds_swiglu.sv >build/lint.log 2>&1 || { cat build/lint.log; exit 1; }
 vvp build/smoke >build/smoke.log && cat build/smoke.log || { cat build/smoke.log; exit 1; }
-PASS identity: 384->6+1, 32 rows = 1.875, 20261 cycles
-tests/smoke.sv:63: $finish called at 202610000 (1ps)
-verilator -Wall --cc --exe --build -j 4 --top-module ds_chip -Mdir build/chip rtl/ds_bf_round.sv rtl/ds_chip.sv rtl/ds_dot8.sv rtl/ds_moe.sv rtl/ds_quant.sv rtl/ds_swiglu.sv "./tests/stream.cpp" >build/chip_cc.log 2>&1 || { tail -60 build/chip_cc.log; exit 1; }
-python3 tests/vectors.py >build/vectors.log
+PASS Verilator -Wall
+verilator -Wall --cc --exe --build -j 4 --top-module ds_chip -Mdir build/chip rtl/ds_pkg.sv rtl/ds_bf_round.sv rtl/ds_chip.sv rtl/ds_dot8.sv rtl/ds_moe.sv rtl/ds_quant.sv rtl/ds_rom.sv rtl/ds_sram_dp.sv rtl/ds_swiglu.sv "<project>/tests/stream.cpp" >build/chip_cc.log 2>&1 || { tail -60 build/chip_cc.log; exit 1; }
+PASS identity: 384->6+1, 32 rows = 1.875, 17116 cycles
+tests/smoke.sv:63: $finish called at 171160000 (1ps)
+full/build/venv/bin/python tests/vectors.py >build/vectors.log
+yosys -ql build/prove.log scripts/prove.ys >build/prove_console.log 2>&1 || { tail -40 build/prove.log; exit 1; }
+yosys -ql build/synth.log scripts/synth.ys >build/synth_console.log 2>&1 || { tail -40 build/synth.log; exit 1; }
+SAT proof finished - no model found: SUCCESS!
+SAT proof finished - no model found: SUCCESS!
+yosys -ql build/generic.log scripts/generic.ys >build/generic_console.log 2>&1 || { tail -40 build/generic.log; exit 1; }
+full/build/venv/bin/python tests/vectors.py --checkpoint
+real H=5120 F=2304 selected=[99, 246, 366, 137, 14, 311, 384] alpha=[9480, 8471, 7898, 7925, 7727, 7652, 32768]
+build/chip/Vds_chip real >build/full.log && cat build/full.log || { cat build/full.log; exit 1; }
 build/chip/Vds_chip >build/regression.log && cat build/regression.log || { cat build/regression.log; exit 1; }
 PASS invalid dimensions (4 cases)
 PASS reset during second expert
@@ -17,64 +23,55 @@ PASS fault injection 4, flags=0x6
 PASS fault injection 5, flags=0x4
 PASS fault injection 6, flags=0x10
 PASS fault injection 7, flags=0x10
-PASS build/v0.bin 32x32 requests=7 inputs=3076 outputs=32 mismatches=0 cycles=7857 stalls=1
-PASS build/v1.bin 64x32 requests=7 inputs=5768 outputs=64 mismatches=0 cycles=11876 stalls=1
-PASS build/v2.bin 32x64 requests=7 inputs=5764 outputs=32 mismatches=0 cycles=14206 stalls=1
-PASS build/v3.bin 96x64 requests=7 inputs=16524 outputs=96 mismatches=0 cycles=28449 stalls=1
-PASS build/v4.bin 64x96 requests=7 inputs=16520 outputs=64 mismatches=0 cycles=30758 stalls=1
-PASS build/v5.bin 128x64 requests=7 inputs=21904 outputs=128 mismatches=0 cycles=35503 stalls=1
-PASS build/v6.bin 256x128 requests=7 inputs=86432 outputs=256 mismatches=0 cycles=119439 stalls=1
-PASS build/v7.bin 5120x32 requests=7 inputs=431104 outputs=5120 mismatches=0 cycles=644324 stalls=1
-PASS build/v8.bin 32x2304 requests=7 inputs=193924 outputs=32 mismatches=0 cycles=459823 stalls=1
-PASS build/v9.bin 96x128 requests=7 inputs=69216 outputs=96 mismatches=0 cycles=96063 stalls=1
-PASS build/v10.bin 32x32 requests=7 inputs=15008 outputs=32 mismatches=0 cycles=22198 stalls=1
-yosys -ql build/prove.log scripts/prove.ys >build/prove_console.log 2>&1 || { tail -40 build/prove.log; exit 1; }
-SAT proof finished - no model found: SUCCESS!
-SAT proof finished - no model found: SUCCESS!
-yosys -ql build/synth.log scripts/synth.ys >build/synth_console.log 2>&1 || { tail -40 build/synth.log; exit 1; }
+PASS build/v0.bin 32x32 requests=7 inputs=3076 outputs=32 mismatches=0 cycles=4362 stalls=1
+PASS build/v1.bin 64x32 requests=7 inputs=5768 outputs=64 mismatches=0 cycles=7753 stalls=1
+PASS build/v2.bin 32x64 requests=7 inputs=5764 outputs=32 mismatches=0 cycles=7461 stalls=1
+PASS build/v3.bin 96x64 requests=7 inputs=16524 outputs=96 mismatches=0 cycles=20342 stalls=1
+PASS build/v4.bin 64x96 requests=7 inputs=16520 outputs=64 mismatches=0 cycles=20122 stalls=1
+PASS build/v5.bin 128x64 requests=7 inputs=21904 outputs=128 mismatches=0 cycles=26909 stalls=1
+PASS build/v6.bin 256x128 requests=7 inputs=86432 outputs=256 mismatches=0 cycles=101692 stalls=1
+PASS build/v7.bin 5120x32 requests=7 inputs=431104 outputs=5120 mismatches=0 cycles=538722 stalls=1
+PASS build/v8.bin 32x2304 requests=7 inputs=193924 outputs=32 mismatches=0 cycles=222371 stalls=1
+PASS build/v9.bin 96x128 requests=7 inputs=69216 outputs=96 mismatches=0 cycles=81794 stalls=1
+PASS build/v10.bin 32x32 requests=7 inputs=15008 outputs=32 mismatches=0 cycles=19225 stalls=1
 
-13. Printing statistics.
+16. Printing statistics.
 
 === ds_chip ===
 
         +----------Local Count, excluding submodules.
-        | 
-     7402 wires
-    42019 wire bits
-      354 public wires
-     7212 public wire bits
+        |
+     6987 wires
+    39533 wire bits
+      486 public wires
+     8840 public wire bits
        21 ports
       210 port bits
-    14455 cells
-        7   $scopeinfo
-      879   CARRY4
+    14271 cells
+       15   $scopeinfo
+      796   CARRY4
        11   DSP48E1
-     2000   FDRE
-       14   FDSE
-      858   INV
-      135   LUT1
-     2615   LUT2
-     2890   LUT3
-      953   LUT4
-      917   LUT5
-     2373   LUT6
-      616   MUXF7
-      150   MUXF8
-       12   RAM32M
-       25   RAMB36E1
+     3106   FDRE
+        6   FDSE
+     1040   INV
+      124   LUT1
+     2518   LUT2
+     2494   LUT3
+      452   LUT4
+      809   LUT5
+     2321   LUT6
+      355   MUXF7
+      143   MUXF8
+       24   RAM64M
+       23   RAMB36E1
+       34   SRL16E
 
-   Estimated number of LCs:       7133
+   Estimated number of LCs:       6076
 
-yosys -ql build/generic.log scripts/generic.ys >build/generic_console.log 2>&1 || { tail -40 build/generic.log; exit 1; }
 iverilog -g2012 -s smoke -o build/post tests/smoke.sv build/generic.v
-vvp build/post >build/post.log && cat build/post.log || { cat build/post.log; exit 1; }
-PASS identity: 384->6+1, 32 rows = 1.875, 20261 cycles
-tests/smoke.sv:63: $finish called at 202610000 (1ps)
-python3 tests/vectors.py --checkpoint
-real H=5120 F=2304 selected=[99, 246, 366, 137, 14, 311, 384] alpha=[9480, 8471, 7898, 7925, 7727, 7652, 32768]
-build/chip/Vds_chip real >build/full.log && cat build/full.log || { cat build/full.log; exit 1; }
-PASS build/real.bin 5120x2304 requests=7 inputs=32936960 outputs=5120 mismatches=0 cycles=33333998 stalls=0
-python3 tests/metrics.py
+PASS build/real.bin 5120x2304 requests=7 inputs=32936960 outputs=5120 mismatches=0 cycles=32986051 stalls=0
+Matrix intake active=30965760 window=30966152 utilization=0.999987 (all experts, no external stalls)
+full/build/venv/bin/python tests/metrics.py
 {
   "model": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
   "revision": "1589ebaad349c28fa53ee02584ff0b48c1728522",
@@ -118,3 +115,7 @@ python3 tests/metrics.py
   "bf16_sha256": "15dfa6560a33e007f238ec01f996abb1b31bc95c547891938f17911781405f69",
   "reference_sha256": "071b84ab3419f34b77aedac3243bf34dc7a45991784cc805c2b9f2eea3ca4b04"
 }
+vvp build/post >build/post.log && cat build/post.log || { cat build/post.log; exit 1; }
+PASS identity: 384->6+1, 32 rows = 1.875, 17116 cycles
+tests/smoke.sv:63: $finish called at 171160000 (1ps)
+full/build/venv/bin/python scripts/report.py

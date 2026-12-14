@@ -1,34 +1,35 @@
 
-18. Printing statistics.
+21. Printing statistics.
 
 === ds_soc ===
 
         +----------Local Count, excluding submodules.
-        | 
-    13324 wires
-    80622 wire bits
-      775 public wires
-    14915 public wire bits
-       20 ports
-      325 port bits
-    28844 cells
-       14   $scopeinfo
-     1672   CARRY4
-       26   DSP48E1
-     5539   FDRE
-       49   FDSE
-     1657   INV
-       51   LUT1
-     5453   LUT2
-     7138   LUT3
-     1269   LUT4
-     1670   LUT5
-     3841   LUT6
-      305   MUXF7
-       88   MUXF8
-       24   RAM32M
+        |
+    15049 wires
+    82721 wire bits
+     1017 public wires
+    18436 public wire bits
+       21 ports
+      362 port bits
+    31296 cells
+       32   $scopeinfo
+     1549   CARRY4
+       24   DSP48E1
+     7520   FDRE
+       41   FDSE
+     2360   INV
+       29   LUT1
+     5120   LUT2
+     6269   LUT3
+     1371   LUT4
+     1435   LUT5
+     4792   LUT6
+      526   MUXF7
+      112   MUXF8
+       12   RAM32M
+       24   RAM64M
         1   RAMB18E1
-       47   RAMB36E1
+       45   RAMB36E1
+       34   SRL16E
 
-   Estimated number of LCs:      13918
-
+   Estimated number of LCs:      13867

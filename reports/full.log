@@ -1,1 +1,2 @@
-PASS build/real.bin 5120x2304 requests=7 inputs=32936960 outputs=5120 mismatches=0 cycles=33333998 stalls=0
+PASS build/real.bin 5120x2304 requests=7 inputs=32936960 outputs=5120 mismatches=0 cycles=32986051 stalls=0
+Matrix intake active=30965760 window=30966152 utilization=0.999987 (all experts, no external stalls)

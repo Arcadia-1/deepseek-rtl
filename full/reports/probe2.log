@@ -1,8 +1,3 @@
-build/venv/bin/python tests/probe.py
-embed.weight 10240 d1226f4f5eddd940a83c541d8b06ec19cf8c8111d759276710868d6e7ba21242
-layers.0.attn_norm.weight 10240 13b97924715cab3c2689fcb87bf787154154a2713e4db13d56d93fc9b393739c
-layers.0.attn.wq_a.weight 6553600 6d7fa547f6dccd83bb8e009d20c38d2fb29d3e2244e8296bf198f9c1cc91c4ad
-layers.0.attn.wq_a.scale 6400 38560efaffe5b411a7f262bb4962de716b1b4af6c040d53f22de3e58df4fc8d8
 pos=0 layer=0 cycles=6 reads=0
-cycles=12179545 reads=835840 layers=1 tokens=11520 halt=1 status=0 trap=0
+cycles=12372758 reads=835840 layers=1 tokens=11520 halt=1 status=0 trap=0
 PASS BOS -> RMSNorm -> dynamic E4M3 -> 1280x5120 wq_a rms_relative_l2= 0.0002289792464580387 quantized_mismatches= 0 projection_relative_l2= 0.0 FP32_equal= 1280

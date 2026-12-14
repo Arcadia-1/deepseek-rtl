@@ -1,6 +1,4 @@
-build/venv/bin/python tests/layer0.py
-Verified BOS and 19 layer 0 ranges, bytes 301669848
-AXI cycles=425031963 reads=36441916 writes=3136349 tokens=0 halted=0 status=0 trap=0
+AXI cycles=470348538 reads=36441916 writes=3136349 tokens=0 halted=0 status=0 trap=0
 Captured work RAM on entry to layer 1, position 0
 Mathematical selection [250, 165, 104, 71, 215, 31, 384]
 FFN input relative L2 0.000146640641, equal 5106/5120

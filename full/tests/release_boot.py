@@ -7,7 +7,7 @@ import sys
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'deploy'))
 from image import ROOT,header,segments
-from physical import layout
+from physical import layout,program
 
 work=ROOT/'build/boot'
 work.mkdir(exist_ok=True,parents=True)
@@ -27,7 +27,8 @@ bos=address(2,'embed.weight')
 hc=address(3,'layers.0.hc_attn_fn')
 assert struct.unpack_from('<I',(audit/'prompt.bin').read_bytes(),12)[0]==0
 lines=[f'R {addr} ../audit/{name}' for name,addr in ram.items()]
-lines.append(f"W {bos} {ROOT/'build/probe/embed.weight'}")
+lines.append(f"W {bos} {ROOT/'build/axi-probe/embed.weight'}")
+program(work)
 (work/'axi.txt').write_text('\n'.join(lines)+'\n')
 p=subprocess.run([ROOT/'build/axi/Vds_soc_axi',work],cwd=ROOT.parent,capture_output=True,text=True,
                  env=dict(os.environ,DS_LIMIT='200000000'))

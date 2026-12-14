@@ -1,0 +1,907 @@
+
+ /----------------------------------------------------------------------------\
+ |  yosys -- Yosys Open SYnthesis Suite                                       |
+ |  Copyright (C) 2012 - 2026  Claire Xenia Wolf <claire@yosyshq.com>         |
+ |  Distributed under an ISC-like license, type "license" to see terms        |
+ \----------------------------------------------------------------------------/
+ Yosys 0.65 (git sha1 aec814bdf3071f7e0fd0fbe43f7f711e99d01e24, clang++ 21.0.0 -fPIC -O3)
+
+-- Running command `
+        read_json full/build/ics55/ds_axi_stream.json
+        hierarchy -check -top ds_axi_stream
+        check -assert
+        stat -liberty full/build/ics55/tt.lib
+        write_verilog -simple-lhs -noattr -noexpr -nohex -nodec full/build/ics55/ds_axi_stream.v
+    ' --
+
+1. Executing JSON frontend.
+Importing module ds_axi_stream from JSON tree.
+Importing module XOR4X4_9TSVT from JSON tree.
+Importing module XOR4X2_9TSVT from JSON tree.
+Importing module XOR4X1_9TSVT from JSON tree.
+Importing module XOR4X0P5_9TSVT from JSON tree.
+Importing module XOR3X8_9TSVT from JSON tree.
+Importing module XOR3X4_9TSVT from JSON tree.
+Importing module XOR3X2_9TSVT from JSON tree.
+Importing module XOR3X1_9TSVT from JSON tree.
+Importing module XOR3X0P5_9TSVT from JSON tree.
+Importing module XOR2X8_9TSVT from JSON tree.
+Importing module XOR2X4_9TSVT from JSON tree.
+Importing module XOR2X2_9TSVT from JSON tree.
+Importing module XOR2X1_9TSVT from JSON tree.
+Importing module XOR2X0P5_9TSVT from JSON tree.
+Importing module XNOR4X4_9TSVT from JSON tree.
+Importing module XNOR4X2_9TSVT from JSON tree.
+Importing module XNOR4X1_9TSVT from JSON tree.
+Importing module XNOR4X0P5_9TSVT from JSON tree.
+Importing module XNOR3X8_9TSVT from JSON tree.
+Importing module XNOR3X4_9TSVT from JSON tree.
+Importing module XNOR3X2_9TSVT from JSON tree.
+Importing module XNOR3X1_9TSVT from JSON tree.
+Importing module XNOR3X0P5_9TSVT from JSON tree.
+Importing module XNOR2X8_9TSVT from JSON tree.
+Importing module XNOR2X4_9TSVT from JSON tree.
+Importing module XNOR2X2_9TSVT from JSON tree.
+Importing module XNOR2X1_9TSVT from JSON tree.
+Importing module XNOR2X0P5_9TSVT from JSON tree.
+Importing module TIELOX1_9TSVT from JSON tree.
+Importing module TIEHIX1_9TSVT from JSON tree.
+Importing module TBUFX8_9TSVT from JSON tree.
+Importing module TBUFX6_9TSVT from JSON tree.
+Importing module TBUFX5_9TSVT from JSON tree.
+Importing module TBUFX4_9TSVT from JSON tree.
+Importing module TBUFX3_9TSVT from JSON tree.
+Importing module TBUFX2_9TSVT from JSON tree.
+Importing module TBUFX1_9TSVT from JSON tree.
+Importing module TBUFX0P5_9TSVT from JSON tree.
+Importing module TAPX1_9TSVT from JSON tree.
+Importing module TAPVNPWX1_9TSVT from JSON tree.
+Importing module SEDFFQX4_9TSVT from JSON tree.
+Importing module SEDFFQX2_9TSVT from JSON tree.
+Importing module SEDFFQX1_9TSVT from JSON tree.
+Importing module SEDFFQX0P5_9TSVT from JSON tree.
+Importing module SDFFXQX4_9TSVT from JSON tree.
+Importing module SDFFXQX2_9TSVT from JSON tree.
+Importing module SDFFXQX1_9TSVT from JSON tree.
+Importing module SDFFXQX0P5_9TSVT from JSON tree.
+Importing module SDFFSNQX4_9TSVT from JSON tree.
+Importing module SDFFSNQX2_9TSVT from JSON tree.
+Importing module SDFFSNQX1_9TSVT from JSON tree.
+Importing module SDFFSNQX0P5_9TSVT from JSON tree.
+Importing module SDFFRSNQX4_9TSVT from JSON tree.
+Importing module SDFFRSNQX2_9TSVT from JSON tree.
+Importing module SDFFRSNQX1_9TSVT from JSON tree.
+Importing module SDFFRSNQX0P5_9TSVT from JSON tree.
+Importing module SDFFRNQX4_9TSVT from JSON tree.
+Importing module SDFFRNQX2_9TSVT from JSON tree.
+Importing module SDFFRNQX1_9TSVT from JSON tree.
+Importing module SDFFRNQX0P5_9TSVT from JSON tree.
+Importing module SDFFQX4_9TSVT from JSON tree.
+Importing module SDFFQX2_9TSVT from JSON tree.
+Importing module SDFFQX1_9TSVT from JSON tree.
+Importing module SDFFQX0P5_9TSVT from JSON tree.
+Importing module SDFFNSNQX4_9TSVT from JSON tree.
+Importing module SDFFNSNQX2_9TSVT from JSON tree.
+Importing module SDFFNSNQX1_9TSVT from JSON tree.
+Importing module SDFFNSNQX0P5_9TSVT from JSON tree.
+Importing module SDFFNRSNQX4_9TSVT from JSON tree.
+Importing module SDFFNRSNQX2_9TSVT from JSON tree.
+Importing module SDFFNRSNQX1_9TSVT from JSON tree.
+Importing module SDFFNRSNQX0P5_9TSVT from JSON tree.
+Importing module SDFFNRNQX4_9TSVT from JSON tree.
+Importing module SDFFNRNQX2_9TSVT from JSON tree.
+Importing module SDFFNRNQX1_9TSVT from JSON tree.
+Importing module SDFFNRNQX0P5_9TSVT from JSON tree.
+Importing module SDFFNQX4_9TSVT from JSON tree.
+Importing module SDFFNQX2_9TSVT from JSON tree.
+Importing module SDFFNQX1_9TSVT from JSON tree.
+Importing module SDFFNQX0P5_9TSVT from JSON tree.
+Importing module SDFFKSNQX4_9TSVT from JSON tree.
+Importing module SDFFKSNQX2_9TSVT from JSON tree.
+Importing module SDFFKSNQX1_9TSVT from JSON tree.
+Importing module SDFFKSNQX0P5_9TSVT from JSON tree.
+Importing module SDFFKRSNQX4_9TSVT from JSON tree.
+Importing module SDFFKRSNQX2_9TSVT from JSON tree.
+Importing module SDFFKRSNQX1_9TSVT from JSON tree.
+Importing module SDFFKRSNQX0P5_9TSVT from JSON tree.
+Importing module SDFFKRNQX4_9TSVT from JSON tree.
+Importing module SDFFKRNQX2_9TSVT from JSON tree.
+Importing module SDFFKRNQX1_9TSVT from JSON tree.
+Importing module SDFFKRNQX0P5_9TSVT from JSON tree.
+Importing module OR4X8_9TSVT from JSON tree.
+Importing module OR4X6_9TSVT from JSON tree.
+Importing module OR4X4_9TSVT from JSON tree.
+Importing module OR4X3_9TSVT from JSON tree.
+Importing module OR4X2_9TSVT from JSON tree.
+Importing module OR4X1_9TSVT from JSON tree.
+Importing module OR4X0P5_9TSVT from JSON tree.
+Importing module OR3X8_9TSVT from JSON tree.
+Importing module OR3X6_9TSVT from JSON tree.
+Importing module OR3X4_9TSVT from JSON tree.
+Importing module OR3X3_9TSVT from JSON tree.
+Importing module OR3X2_9TSVT from JSON tree.
+Importing module OR3X1_9TSVT from JSON tree.
+Importing module OR3X0P5_9TSVT from JSON tree.
+Importing module OR2X8_9TSVT from JSON tree.
+Importing module OR2X6_9TSVT from JSON tree.
+Importing module OR2X4_9TSVT from JSON tree.
+Importing module OR2X3_9TSVT from JSON tree.
+Importing module OR2X2_9TSVT from JSON tree.
+Importing module OR2X1_9TSVT from JSON tree.
+Importing module OR2X0P5_9TSVT from JSON tree.
+Importing module OAI33X4_9TSVT from JSON tree.
+Importing module OAI33X2_9TSVT from JSON tree.
+Importing module OAI33X1_9TSVT from JSON tree.
+Importing module OAI33X0P5_9TSVT from JSON tree.
+Importing module OAI32X4_9TSVT from JSON tree.
+Importing module OAI32X2_9TSVT from JSON tree.
+Importing module OAI32X1_9TSVT from JSON tree.
+Importing module OAI32X0P5_9TSVT from JSON tree.
+Importing module OAI31X4_9TSVT from JSON tree.
+Importing module OAI31X2_9TSVT from JSON tree.
+Importing module OAI31X1_9TSVT from JSON tree.
+Importing module OAI31X0P5_9TSVT from JSON tree.
+Importing module OAI22X4_9TSVT from JSON tree.
+Importing module OAI22X2_9TSVT from JSON tree.
+Importing module OAI22X1_9TSVT from JSON tree.
+Importing module OAI22X0P5_9TSVT from JSON tree.
+Importing module OAI22BBX4_9TSVT from JSON tree.
+Importing module OAI22BBX2_9TSVT from JSON tree.
+Importing module OAI22BBX1_9TSVT from JSON tree.
+Importing module OAI22BBX0P5_9TSVT from JSON tree.
+Importing module OAI222X4_9TSVT from JSON tree.
+Importing module OAI222X2_9TSVT from JSON tree.
+Importing module OAI222X1_9TSVT from JSON tree.
+Importing module OAI222X0P5_9TSVT from JSON tree.
+Importing module OAI221X4_9TSVT from JSON tree.
+Importing module OAI221X2_9TSVT from JSON tree.
+Importing module OAI221X1_9TSVT from JSON tree.
+Importing module OAI221X0P5_9TSVT from JSON tree.
+Importing module OAI21X4_9TSVT from JSON tree.
+Importing module OAI21X2_9TSVT from JSON tree.
+Importing module OAI21X1_9TSVT from JSON tree.
+Importing module OAI21X0P5_9TSVT from JSON tree.
+Importing module OAI21BBX4_9TSVT from JSON tree.
+Importing module OAI21BBX2_9TSVT from JSON tree.
+Importing module OAI21BBX1_9TSVT from JSON tree.
+Importing module OAI21BBX0P5_9TSVT from JSON tree.
+Importing module OAI211X4_9TSVT from JSON tree.
+Importing module OAI211X2_9TSVT from JSON tree.
+Importing module OAI211X1_9TSVT from JSON tree.
+Importing module OAI211X0P5_9TSVT from JSON tree.
+Importing module OA33X4_9TSVT from JSON tree.
+Importing module OA33X2_9TSVT from JSON tree.
+Importing module OA33X1_9TSVT from JSON tree.
+Importing module OA33X0P5_9TSVT from JSON tree.
+Importing module OA32X4_9TSVT from JSON tree.
+Importing module OA32X2_9TSVT from JSON tree.
+Importing module OA32X1_9TSVT from JSON tree.
+Importing module OA32X0P5_9TSVT from JSON tree.
+Importing module OA31X4_9TSVT from JSON tree.
+Importing module OA31X2_9TSVT from JSON tree.
+Importing module OA31X1_9TSVT from JSON tree.
+Importing module OA31X0P5_9TSVT from JSON tree.
+Importing module OA22X4_9TSVT from JSON tree.
+Importing module OA22X2_9TSVT from JSON tree.
+Importing module OA22X1_9TSVT from JSON tree.
+Importing module OA22X0P5_9TSVT from JSON tree.
+Importing module OA222X4_9TSVT from JSON tree.
+Importing module OA222X2_9TSVT from JSON tree.
+Importing module OA222X1_9TSVT from JSON tree.
+Importing module OA222X0P5_9TSVT from JSON tree.
+Importing module OA221X4_9TSVT from JSON tree.
+Importing module OA221X2_9TSVT from JSON tree.
+Importing module OA221X1_9TSVT from JSON tree.
+Importing module OA221X0P5_9TSVT from JSON tree.
+Importing module OA21X4_9TSVT from JSON tree.
+Importing module OA21X2_9TSVT from JSON tree.
+Importing module OA21X1_9TSVT from JSON tree.
+Importing module OA21X0P5_9TSVT from JSON tree.
+Importing module OA211X4_9TSVT from JSON tree.
+Importing module OA211X2_9TSVT from JSON tree.
+Importing module OA211X1_9TSVT from JSON tree.
+Importing module OA211X0P5_9TSVT from JSON tree.
+Importing module NOR4X8_9TSVT from JSON tree.
+Importing module NOR4X6_9TSVT from JSON tree.
+Importing module NOR4X4_9TSVT from JSON tree.
+Importing module NOR4X3_9TSVT from JSON tree.
+Importing module NOR4X2_9TSVT from JSON tree.
+Importing module NOR4X1_9TSVT from JSON tree.
+Importing module NOR4X0P5_9TSVT from JSON tree.
+Importing module NOR4BX8_9TSVT from JSON tree.
+Importing module NOR4BX6_9TSVT from JSON tree.
+Importing module NOR4BX4_9TSVT from JSON tree.
+Importing module NOR4BX3_9TSVT from JSON tree.
+Importing module NOR4BX2_9TSVT from JSON tree.
+Importing module NOR4BX1_9TSVT from JSON tree.
+Importing module NOR4BX0P5_9TSVT from JSON tree.
+Importing module NOR4BBX8_9TSVT from JSON tree.
+Importing module NOR4BBX6_9TSVT from JSON tree.
+Importing module NOR4BBX4_9TSVT from JSON tree.
+Importing module NOR4BBX3_9TSVT from JSON tree.
+Importing module NOR4BBX2_9TSVT from JSON tree.
+Importing module NOR4BBX1_9TSVT from JSON tree.
+Importing module NOR4BBX0P5_9TSVT from JSON tree.
+Importing module NOR3X8_9TSVT from JSON tree.
+Importing module NOR3X6_9TSVT from JSON tree.
+Importing module NOR3X4_9TSVT from JSON tree.
+Importing module NOR3X3_9TSVT from JSON tree.
+Importing module NOR3X2_9TSVT from JSON tree.
+Importing module NOR3X1_9TSVT from JSON tree.
+Importing module NOR3X0P5_9TSVT from JSON tree.
+Importing module NOR3BX8_9TSVT from JSON tree.
+Importing module NOR3BX6_9TSVT from JSON tree.
+Importing module NOR3BX4_9TSVT from JSON tree.
+Importing module NOR3BX3_9TSVT from JSON tree.
+Importing module NOR3BX2_9TSVT from JSON tree.
+Importing module NOR3BX1_9TSVT from JSON tree.
+Importing module NOR3BX0P5_9TSVT from JSON tree.
+Importing module NOR3BBX8_9TSVT from JSON tree.
+Importing module NOR3BBX6_9TSVT from JSON tree.
+Importing module NOR3BBX4_9TSVT from JSON tree.
+Importing module NOR3BBX3_9TSVT from JSON tree.
+Importing module NOR3BBX2_9TSVT from JSON tree.
+Importing module NOR3BBX1_9TSVT from JSON tree.
+Importing module NOR3BBX0P5_9TSVT from JSON tree.
+Importing module NOR2X8_9TSVT from JSON tree.
+Importing module NOR2X6_9TSVT from JSON tree.
+Importing module NOR2X4_9TSVT from JSON tree.
+Importing module NOR2X3_9TSVT from JSON tree.
+Importing module NOR2X2_9TSVT from JSON tree.
+Importing module NOR2X1_9TSVT from JSON tree.
+Importing module NOR2X0P5_9TSVT from JSON tree.
+Importing module NOR2BX8_9TSVT from JSON tree.
+Importing module NOR2BX6_9TSVT from JSON tree.
+Importing module NOR2BX4_9TSVT from JSON tree.
+Importing module NOR2BX3_9TSVT from JSON tree.
+Importing module NOR2BX2_9TSVT from JSON tree.
+Importing module NOR2BX1_9TSVT from JSON tree.
+Importing module NOR2BX0P5_9TSVT from JSON tree.
+Importing module NAND4X8_9TSVT from JSON tree.
+Importing module NAND4X6_9TSVT from JSON tree.
+Importing module NAND4X4_9TSVT from JSON tree.
+Importing module NAND4X3_9TSVT from JSON tree.
+Importing module NAND4X2_9TSVT from JSON tree.
+Importing module NAND4X1_9TSVT from JSON tree.
+Importing module NAND4X0P5_9TSVT from JSON tree.
+Importing module NAND4BX8_9TSVT from JSON tree.
+Importing module NAND4BX6_9TSVT from JSON tree.
+Importing module NAND4BX4_9TSVT from JSON tree.
+Importing module NAND4BX3_9TSVT from JSON tree.
+Importing module NAND4BX2_9TSVT from JSON tree.
+Importing module NAND4BX1_9TSVT from JSON tree.
+Importing module NAND4BX0P5_9TSVT from JSON tree.
+Importing module NAND4BBX8_9TSVT from JSON tree.
+Importing module NAND4BBX6_9TSVT from JSON tree.
+Importing module NAND4BBX4_9TSVT from JSON tree.
+Importing module NAND4BBX3_9TSVT from JSON tree.
+Importing module NAND4BBX2_9TSVT from JSON tree.
+Importing module NAND4BBX1_9TSVT from JSON tree.
+Importing module NAND4BBX0P5_9TSVT from JSON tree.
+Importing module NAND3X8_9TSVT from JSON tree.
+Importing module NAND3X6_9TSVT from JSON tree.
+Importing module NAND3X4_9TSVT from JSON tree.
+Importing module NAND3X3_9TSVT from JSON tree.
+Importing module NAND3X2_9TSVT from JSON tree.
+Importing module NAND3X1_9TSVT from JSON tree.
+Importing module NAND3X0P5_9TSVT from JSON tree.
+Importing module NAND3BX8_9TSVT from JSON tree.
+Importing module NAND3BX6_9TSVT from JSON tree.
+Importing module NAND3BX4_9TSVT from JSON tree.
+Importing module NAND3BX3_9TSVT from JSON tree.
+Importing module NAND3BX2_9TSVT from JSON tree.
+Importing module NAND3BX1_9TSVT from JSON tree.
+Importing module NAND3BX0P5_9TSVT from JSON tree.
+Importing module NAND3BBX8_9TSVT from JSON tree.
+Importing module NAND3BBX6_9TSVT from JSON tree.
+Importing module NAND3BBX4_9TSVT from JSON tree.
+Importing module NAND3BBX3_9TSVT from JSON tree.
+Importing module NAND3BBX2_9TSVT from JSON tree.
+Importing module NAND3BBX1_9TSVT from JSON tree.
+Importing module NAND3BBX0P5_9TSVT from JSON tree.
+Importing module NAND2X8_9TSVT from JSON tree.
+Importing module NAND2X6_9TSVT from JSON tree.
+Importing module NAND2X4_9TSVT from JSON tree.
+Importing module NAND2X3_9TSVT from JSON tree.
+Importing module NAND2X2_9TSVT from JSON tree.
+Importing module NAND2X1_9TSVT from JSON tree.
+Importing module NAND2X0P5_9TSVT from JSON tree.
+Importing module NAND2BX8_9TSVT from JSON tree.
+Importing module NAND2BX6_9TSVT from JSON tree.
+Importing module NAND2BX4_9TSVT from JSON tree.
+Importing module NAND2BX3_9TSVT from JSON tree.
+Importing module NAND2BX2_9TSVT from JSON tree.
+Importing module NAND2BX1_9TSVT from JSON tree.
+Importing module NAND2BX0P5_9TSVT from JSON tree.
+Importing module MXI4X8_9TSVT from JSON tree.
+Importing module MXI4X6_9TSVT from JSON tree.
+Importing module MXI4X4_9TSVT from JSON tree.
+Importing module MXI4X3_9TSVT from JSON tree.
+Importing module MXI4X2_9TSVT from JSON tree.
+Importing module MXI4X1_9TSVT from JSON tree.
+Importing module MXI4X0P5_9TSVT from JSON tree.
+Importing module MXI3X8_9TSVT from JSON tree.
+Importing module MXI3X6_9TSVT from JSON tree.
+Importing module MXI3X4_9TSVT from JSON tree.
+Importing module MXI3X3_9TSVT from JSON tree.
+Importing module MXI3X2_9TSVT from JSON tree.
+Importing module MXI3X1_9TSVT from JSON tree.
+Importing module MXI3X0P5_9TSVT from JSON tree.
+Importing module MXI2X8_9TSVT from JSON tree.
+Importing module MXI2X6_9TSVT from JSON tree.
+Importing module MXI2X4_9TSVT from JSON tree.
+Importing module MXI2X3_9TSVT from JSON tree.
+Importing module MXI2X2_9TSVT from JSON tree.
+Importing module MXI2X1_9TSVT from JSON tree.
+Importing module MXI2X0P5_9TSVT from JSON tree.
+Importing module MX4X8_9TSVT from JSON tree.
+Importing module MX4X6_9TSVT from JSON tree.
+Importing module MX4X4_9TSVT from JSON tree.
+Importing module MX4X3_9TSVT from JSON tree.
+Importing module MX4X2_9TSVT from JSON tree.
+Importing module MX4X1_9TSVT from JSON tree.
+Importing module MX4X0P5_9TSVT from JSON tree.
+Importing module MX3X8_9TSVT from JSON tree.
+Importing module MX3X6_9TSVT from JSON tree.
+Importing module MX3X4_9TSVT from JSON tree.
+Importing module MX3X3_9TSVT from JSON tree.
+Importing module MX3X2_9TSVT from JSON tree.
+Importing module MX3X1_9TSVT from JSON tree.
+Importing module MX3X0P5_9TSVT from JSON tree.
+Importing module MX2X8_9TSVT from JSON tree.
+Importing module MX2X6_9TSVT from JSON tree.
+Importing module MX2X4_9TSVT from JSON tree.
+Importing module MX2X3_9TSVT from JSON tree.
+Importing module MX2X2_9TSVT from JSON tree.
+Importing module MX2X1_9TSVT from JSON tree.
+Importing module MX2X0P5_9TSVT from JSON tree.
+Importing module MOAI22X4_9TSVT from JSON tree.
+Importing module MOAI22X2_9TSVT from JSON tree.
+Importing module MOAI22X1_9TSVT from JSON tree.
+Importing module MOAI22X0P5_9TSVT from JSON tree.
+Importing module MAOI22X4_9TSVT from JSON tree.
+Importing module MAOI22X2_9TSVT from JSON tree.
+Importing module MAOI22X1_9TSVT from JSON tree.
+Importing module MAOI22X0P5_9TSVT from JSON tree.
+Importing module MAOI222X4_9TSVT from JSON tree.
+Importing module MAOI222X2_9TSVT from JSON tree.
+Importing module MAOI222X1_9TSVT from JSON tree.
+Importing module MAOI222X0P5_9TSVT from JSON tree.
+Importing module LATSNQX4_9TSVT from JSON tree.
+Importing module LATSNQX2_9TSVT from JSON tree.
+Importing module LATSNQX1_9TSVT from JSON tree.
+Importing module LATSNQX0P5_9TSVT from JSON tree.
+Importing module LATRSNQX4_9TSVT from JSON tree.
+Importing module LATRSNQX2_9TSVT from JSON tree.
+Importing module LATRSNQX1_9TSVT from JSON tree.
+Importing module LATRSNQX0P5_9TSVT from JSON tree.
+Importing module LATRNQX4_9TSVT from JSON tree.
+Importing module LATRNQX2_9TSVT from JSON tree.
+Importing module LATRNQX1_9TSVT from JSON tree.
+Importing module LATRNQX0P5_9TSVT from JSON tree.
+Importing module LATQX4_9TSVT from JSON tree.
+Importing module LATQX2_9TSVT from JSON tree.
+Importing module LATQX1_9TSVT from JSON tree.
+Importing module LATQX0P5_9TSVT from JSON tree.
+Importing module LATNSNQX4_9TSVT from JSON tree.
+Importing module LATNSNQX2_9TSVT from JSON tree.
+Importing module LATNSNQX1_9TSVT from JSON tree.
+Importing module LATNSNQX0P5_9TSVT from JSON tree.
+Importing module LATNRSNQX4_9TSVT from JSON tree.
+Importing module LATNRSNQX2_9TSVT from JSON tree.
+Importing module LATNRSNQX1_9TSVT from JSON tree.
+Importing module LATNRSNQX0P5_9TSVT from JSON tree.
+Importing module LATNRNQX4_9TSVT from JSON tree.
+Importing module LATNRNQX2_9TSVT from JSON tree.
+Importing module LATNRNQX1_9TSVT from JSON tree.
+Importing module LATNRNQX0P5_9TSVT from JSON tree.
+Importing module LATNQX4_9TSVT from JSON tree.
+Importing module LATNQX2_9TSVT from JSON tree.
+Importing module LATNQX1_9TSVT from JSON tree.
+Importing module LATNQX0P5_9TSVT from JSON tree.
+Importing module INVX8_9TSVT from JSON tree.
+Importing module INVX6_9TSVT from JSON tree.
+Importing module INVX5_9TSVT from JSON tree.
+Importing module INVX4_9TSVT from JSON tree.
+Importing module INVX3_9TSVT from JSON tree.
+Importing module INVX2_9TSVT from JSON tree.
+Importing module INVX24_9TSVT from JSON tree.
+Importing module INVX1_9TSVT from JSON tree.
+Importing module INVX16_9TSVT from JSON tree.
+Importing module INVX12_9TSVT from JSON tree.
+Importing module INVX10_9TSVT from JSON tree.
+Importing module INVX0P5_9TSVT from JSON tree.
+Importing module GXOR2X2_9TSVT from JSON tree.
+Importing module GXOR2X1_9TSVT from JSON tree.
+Importing module GXNOR2X2_9TSVT from JSON tree.
+Importing module GXNOR2X1_9TSVT from JSON tree.
+Importing module GTIELOX1_9TSVT from JSON tree.
+Importing module GTIEHIX1_9TSVT from JSON tree.
+Importing module GSDFFSNQX1_9TSVT from JSON tree.
+Importing module GSDFFRNQX1_9TSVT from JSON tree.
+Importing module GSDFFQX1_9TSVT from JSON tree.
+Importing module GOR2X4_9TSVT from JSON tree.
+Importing module GOR2X2_9TSVT from JSON tree.
+Importing module GOR2X1_9TSVT from JSON tree.
+Importing module GOAI31X2_9TSVT from JSON tree.
+Importing module GOAI31X1_9TSVT from JSON tree.
+Importing module GOAI22X2_9TSVT from JSON tree.
+Importing module GOAI22X1_9TSVT from JSON tree.
+Importing module GOAI21X2_9TSVT from JSON tree.
+Importing module GOAI21X1_9TSVT from JSON tree.
+Importing module GNOR3X4_9TSVT from JSON tree.
+Importing module GNOR3X2_9TSVT from JSON tree.
+Importing module GNOR3X1_9TSVT from JSON tree.
+Importing module GNOR2X4_9TSVT from JSON tree.
+Importing module GNOR2X2_9TSVT from JSON tree.
+Importing module GNOR2X1_9TSVT from JSON tree.
+Importing module GNAND3X4_9TSVT from JSON tree.
+Importing module GNAND3X2_9TSVT from JSON tree.
+Importing module GNAND3X1_9TSVT from JSON tree.
+Importing module GNAND2X4_9TSVT from JSON tree.
+Importing module GNAND2X2_9TSVT from JSON tree.
+Importing module GNAND2X1_9TSVT from JSON tree.
+Importing module GMXI2X2_9TSVT from JSON tree.
+Importing module GMXI2X1_9TSVT from JSON tree.
+Importing module GMX2X2_9TSVT from JSON tree.
+Importing module GMX2X1_9TSVT from JSON tree.
+Importing module GLATSNQX1_9TSVT from JSON tree.
+Importing module GLATRNQX1_9TSVT from JSON tree.
+Importing module GLATQX1_9TSVT from JSON tree.
+Importing module GINVX8_9TSVT from JSON tree.
+Importing module GINVX4_9TSVT from JSON tree.
+Importing module GINVX2_9TSVT from JSON tree.
+Importing module GINVX1_9TSVT from JSON tree.
+Importing module GFILLCAP8_9TSVT from JSON tree.
+Importing module GFILLCAP4_9TSVT from JSON tree.
+Importing module GFILLCAP32_9TSVT from JSON tree.
+Importing module GFILLCAP16_9TSVT from JSON tree.
+Importing module GFILL8_9TSVT from JSON tree.
+Importing module GFILL4_9TSVT from JSON tree.
+Importing module GFILL32_9TSVT from JSON tree.
+Importing module GFILL16_9TSVT from JSON tree.
+Importing module GDFFSNQX1_9TSVT from JSON tree.
+Importing module GDFFRNQX1_9TSVT from JSON tree.
+Importing module GDFFQX1_9TSVT from JSON tree.
+Importing module GBUFX8_9TSVT from JSON tree.
+Importing module GBUFX4_9TSVT from JSON tree.
+Importing module GBUFX2_9TSVT from JSON tree.
+Importing module GBUFX1_9TSVT from JSON tree.
+Importing module GAOI31X2_9TSVT from JSON tree.
+Importing module GAOI31X1_9TSVT from JSON tree.
+Importing module GAOI22X2_9TSVT from JSON tree.
+Importing module GAOI22X1_9TSVT from JSON tree.
+Importing module GAOI21X2_9TSVT from JSON tree.
+Importing module GAOI21X1_9TSVT from JSON tree.
+Importing module GAND2X4_9TSVT from JSON tree.
+Importing module GAND2X2_9TSVT from JSON tree.
+Importing module GAND2X1_9TSVT from JSON tree.
+Importing module FILLCAP8_9TSVT from JSON tree.
+Importing module FILLCAP4_9TSVT from JSON tree.
+Importing module FILLCAP32_9TSVT from JSON tree.
+Importing module FILLCAP16_9TSVT from JSON tree.
+Importing module FILL8_9TSVT from JSON tree.
+Importing module FILL4_9TSVT from JSON tree.
+Importing module FILL32_9TSVT from JSON tree.
+Importing module FILL2_9TSVT from JSON tree.
+Importing module FILL1_9TSVT from JSON tree.
+Importing module FILL16_9TSVT from JSON tree.
+Importing module EDFFQX4_9TSVT from JSON tree.
+Importing module EDFFQX2_9TSVT from JSON tree.
+Importing module EDFFQX1_9TSVT from JSON tree.
+Importing module EDFFQX0P5_9TSVT from JSON tree.
+Importing module DFFXQX4_9TSVT from JSON tree.
+Importing module DFFXQX2_9TSVT from JSON tree.
+Importing module DFFXQX1_9TSVT from JSON tree.
+Importing module DFFXQX0P5_9TSVT from JSON tree.
+Importing module DFFSNQX4_9TSVT from JSON tree.
+Importing module DFFSNQX2_9TSVT from JSON tree.
+Importing module DFFSNQX1_9TSVT from JSON tree.
+Importing module DFFSNQX0P5_9TSVT from JSON tree.
+Importing module DFFRSNQX4_9TSVT from JSON tree.
+Importing module DFFRSNQX2_9TSVT from JSON tree.
+Importing module DFFRSNQX1_9TSVT from JSON tree.
+Importing module DFFRSNQX0P5_9TSVT from JSON tree.
+Importing module DFFRNQX4_9TSVT from JSON tree.
+Importing module DFFRNQX2_9TSVT from JSON tree.
+Importing module DFFRNQX1_9TSVT from JSON tree.
+Importing module DFFRNQX0P5_9TSVT from JSON tree.
+Importing module DFFQX4_9TSVT from JSON tree.
+Importing module DFFQX2_9TSVT from JSON tree.
+Importing module DFFQX1_9TSVT from JSON tree.
+Importing module DFFQX0P5_9TSVT from JSON tree.
+Importing module DFFNSNQX4_9TSVT from JSON tree.
+Importing module DFFNSNQX2_9TSVT from JSON tree.
+Importing module DFFNSNQX1_9TSVT from JSON tree.
+Importing module DFFNSNQX0P5_9TSVT from JSON tree.
+Importing module DFFNRSNQX4_9TSVT from JSON tree.
+Importing module DFFNRSNQX2_9TSVT from JSON tree.
+Importing module DFFNRSNQX1_9TSVT from JSON tree.
+Importing module DFFNRSNQX0P5_9TSVT from JSON tree.
+Importing module DFFNRNQX4_9TSVT from JSON tree.
+Importing module DFFNRNQX2_9TSVT from JSON tree.
+Importing module DFFNRNQX1_9TSVT from JSON tree.
+Importing module DFFNRNQX0P5_9TSVT from JSON tree.
+Importing module DFFNQX4_9TSVT from JSON tree.
+Importing module DFFNQX2_9TSVT from JSON tree.
+Importing module DFFNQX1_9TSVT from JSON tree.
+Importing module DFFNQX0P5_9TSVT from JSON tree.
+Importing module DFFKSNQX4_9TSVT from JSON tree.
+Importing module DFFKSNQX2_9TSVT from JSON tree.
+Importing module DFFKSNQX1_9TSVT from JSON tree.
+Importing module DFFKSNQX0P5_9TSVT from JSON tree.
+Importing module DFFKRSNQX4_9TSVT from JSON tree.
+Importing module DFFKRSNQX2_9TSVT from JSON tree.
+Importing module DFFKRSNQX1_9TSVT from JSON tree.
+Importing module DFFKRSNQX0P5_9TSVT from JSON tree.
+Importing module DFFKRNQX4_9TSVT from JSON tree.
+Importing module DFFKRNQX2_9TSVT from JSON tree.
+Importing module DFFKRNQX1_9TSVT from JSON tree.
+Importing module DFFKRNQX0P5_9TSVT from JSON tree.
+Importing module DEL4X4_9TSVT from JSON tree.
+Importing module DEL4X2_9TSVT from JSON tree.
+Importing module DEL4X1_9TSVT from JSON tree.
+Importing module DEL4X0P5_9TSVT from JSON tree.
+Importing module DEL2X4_9TSVT from JSON tree.
+Importing module DEL2X2_9TSVT from JSON tree.
+Importing module DEL2X1_9TSVT from JSON tree.
+Importing module DEL2X0P5_9TSVT from JSON tree.
+Importing module CMPR42X2_9TSVT from JSON tree.
+Importing module CMPR42X1_9TSVT from JSON tree.
+Importing module CLKXOR2X8_9TSVT from JSON tree.
+Importing module CLKXOR2X4_9TSVT from JSON tree.
+Importing module CLKXOR2X2_9TSVT from JSON tree.
+Importing module CLKXOR2X1_9TSVT from JSON tree.
+Importing module CLKXOR2X0P5_9TSVT from JSON tree.
+Importing module CLKNAND2X8_9TSVT from JSON tree.
+Importing module CLKNAND2X6_9TSVT from JSON tree.
+Importing module CLKNAND2X4_9TSVT from JSON tree.
+Importing module CLKNAND2X3_9TSVT from JSON tree.
+Importing module CLKNAND2X2_9TSVT from JSON tree.
+Importing module CLKNAND2X1_9TSVT from JSON tree.
+Importing module CLKNAND2X0P5_9TSVT from JSON tree.
+Importing module CLKMX2X8_9TSVT from JSON tree.
+Importing module CLKMX2X6_9TSVT from JSON tree.
+Importing module CLKMX2X4_9TSVT from JSON tree.
+Importing module CLKMX2X3_9TSVT from JSON tree.
+Importing module CLKMX2X2_9TSVT from JSON tree.
+Importing module CLKMX2X1_9TSVT from JSON tree.
+Importing module CLKMX2X0P5_9TSVT from JSON tree.
+Importing module CLKINVX8_9TSVT from JSON tree.
+Importing module CLKINVX6_9TSVT from JSON tree.
+Importing module CLKINVX5_9TSVT from JSON tree.
+Importing module CLKINVX4_9TSVT from JSON tree.
+Importing module CLKINVX3_9TSVT from JSON tree.
+Importing module CLKINVX2_9TSVT from JSON tree.
+Importing module CLKINVX24_9TSVT from JSON tree.
+Importing module CLKINVX1_9TSVT from JSON tree.
+Importing module CLKINVX16_9TSVT from JSON tree.
+Importing module CLKINVX12_9TSVT from JSON tree.
+Importing module CLKINVX10_9TSVT from JSON tree.
+Importing module CLKINVX0P5_9TSVT from JSON tree.
+Importing module CLKBUFX8_9TSVT from JSON tree.
+Importing module CLKBUFX6_9TSVT from JSON tree.
+Importing module CLKBUFX5_9TSVT from JSON tree.
+Importing module CLKBUFX4_9TSVT from JSON tree.
+Importing module CLKBUFX3_9TSVT from JSON tree.
+Importing module CLKBUFX2_9TSVT from JSON tree.
+Importing module CLKBUFX24_9TSVT from JSON tree.
+Importing module CLKBUFX1_9TSVT from JSON tree.
+Importing module CLKBUFX16_9TSVT from JSON tree.
+Importing module CLKBUFX12_9TSVT from JSON tree.
+Importing module CLKBUFX10_9TSVT from JSON tree.
+Importing module CLKBUFX0P5_9TSVT from JSON tree.
+Importing module CLKAND2X8_9TSVT from JSON tree.
+Importing module CLKAND2X6_9TSVT from JSON tree.
+Importing module CLKAND2X4_9TSVT from JSON tree.
+Importing module CLKAND2X3_9TSVT from JSON tree.
+Importing module CLKAND2X2_9TSVT from JSON tree.
+Importing module CLKAND2X1_9TSVT from JSON tree.
+Importing module CLKAND2X0P5_9TSVT from JSON tree.
+Importing module CKGTX8_9TSVT from JSON tree.
+Importing module CKGTX4_9TSVT from JSON tree.
+Importing module CKGTX2_9TSVT from JSON tree.
+Importing module CKGTX1_9TSVT from JSON tree.
+Importing module CKGTX0P5_9TSVT from JSON tree.
+Importing module CKGTNX8_9TSVT from JSON tree.
+Importing module CKGTNX4_9TSVT from JSON tree.
+Importing module CKGTNX2_9TSVT from JSON tree.
+Importing module CKGTNX1_9TSVT from JSON tree.
+Importing module CKGTNX0P5_9TSVT from JSON tree.
+Importing module BUFX8_9TSVT from JSON tree.
+Importing module BUFX6_9TSVT from JSON tree.
+Importing module BUFX5_9TSVT from JSON tree.
+Importing module BUFX4_9TSVT from JSON tree.
+Importing module BUFX3_9TSVT from JSON tree.
+Importing module BUFX2_9TSVT from JSON tree.
+Importing module BUFX24_9TSVT from JSON tree.
+Importing module BUFX1_9TSVT from JSON tree.
+Importing module BUFX16_9TSVT from JSON tree.
+Importing module BUFX12_9TSVT from JSON tree.
+Importing module BUFX10_9TSVT from JSON tree.
+Importing module BUFX0P5_9TSVT from JSON tree.
+Importing module BHDX1_9TSVT from JSON tree.
+Importing module BENCX4_9TSVT from JSON tree.
+Importing module BENCX2_9TSVT from JSON tree.
+Importing module BENCX1_9TSVT from JSON tree.
+Importing module BENCX0P5_9TSVT from JSON tree.
+Importing module AOI33X4_9TSVT from JSON tree.
+Importing module AOI33X2_9TSVT from JSON tree.
+Importing module AOI33X1_9TSVT from JSON tree.
+Importing module AOI33X0P5_9TSVT from JSON tree.
+Importing module AOI32X4_9TSVT from JSON tree.
+Importing module AOI32X2_9TSVT from JSON tree.
+Importing module AOI32X1_9TSVT from JSON tree.
+Importing module AOI32X0P5_9TSVT from JSON tree.
+Importing module AOI31X4_9TSVT from JSON tree.
+Importing module AOI31X2_9TSVT from JSON tree.
+Importing module AOI31X1_9TSVT from JSON tree.
+Importing module AOI31X0P5_9TSVT from JSON tree.
+Importing module AOI22X4_9TSVT from JSON tree.
+Importing module AOI22X2_9TSVT from JSON tree.
+Importing module AOI22X1_9TSVT from JSON tree.
+Importing module AOI22X0P5_9TSVT from JSON tree.
+Importing module AOI22BBX4_9TSVT from JSON tree.
+Importing module AOI22BBX2_9TSVT from JSON tree.
+Importing module AOI22BBX1_9TSVT from JSON tree.
+Importing module AOI22BBX0P5_9TSVT from JSON tree.
+Importing module AOI222X4_9TSVT from JSON tree.
+Importing module AOI222X2_9TSVT from JSON tree.
+Importing module AOI222X1_9TSVT from JSON tree.
+Importing module AOI222X0P5_9TSVT from JSON tree.
+Importing module AOI221X4_9TSVT from JSON tree.
+Importing module AOI221X2_9TSVT from JSON tree.
+Importing module AOI221X1_9TSVT from JSON tree.
+Importing module AOI221X0P5_9TSVT from JSON tree.
+Importing module AOI21X4_9TSVT from JSON tree.
+Importing module AOI21X2_9TSVT from JSON tree.
+Importing module AOI21X1_9TSVT from JSON tree.
+Importing module AOI21X0P5_9TSVT from JSON tree.
+Importing module AOI21BBX4_9TSVT from JSON tree.
+Importing module AOI21BBX2_9TSVT from JSON tree.
+Importing module AOI21BBX1_9TSVT from JSON tree.
+Importing module AOI21BBX0P5_9TSVT from JSON tree.
+Importing module AOI211X4_9TSVT from JSON tree.
+Importing module AOI211X2_9TSVT from JSON tree.
+Importing module AOI211X1_9TSVT from JSON tree.
+Importing module AOI211X0P5_9TSVT from JSON tree.
+Importing module AO33X4_9TSVT from JSON tree.
+Importing module AO33X2_9TSVT from JSON tree.
+Importing module AO33X1_9TSVT from JSON tree.
+Importing module AO33X0P5_9TSVT from JSON tree.
+Importing module AO32X4_9TSVT from JSON tree.
+Importing module AO32X2_9TSVT from JSON tree.
+Importing module AO32X1_9TSVT from JSON tree.
+Importing module AO32X0P5_9TSVT from JSON tree.
+Importing module AO31X4_9TSVT from JSON tree.
+Importing module AO31X2_9TSVT from JSON tree.
+Importing module AO31X1_9TSVT from JSON tree.
+Importing module AO31X0P5_9TSVT from JSON tree.
+Importing module AO22X4_9TSVT from JSON tree.
+Importing module AO22X2_9TSVT from JSON tree.
+Importing module AO22X1_9TSVT from JSON tree.
+Importing module AO22X0P5_9TSVT from JSON tree.
+Importing module AO222X4_9TSVT from JSON tree.
+Importing module AO222X2_9TSVT from JSON tree.
+Importing module AO222X1_9TSVT from JSON tree.
+Importing module AO222X0P5_9TSVT from JSON tree.
+Importing module AO221X4_9TSVT from JSON tree.
+Importing module AO221X2_9TSVT from JSON tree.
+Importing module AO221X1_9TSVT from JSON tree.
+Importing module AO221X0P5_9TSVT from JSON tree.
+Importing module AO21X4_9TSVT from JSON tree.
+Importing module AO21X2_9TSVT from JSON tree.
+Importing module AO21X1_9TSVT from JSON tree.
+Importing module AO21X0P5_9TSVT from JSON tree.
+Importing module AO211X4_9TSVT from JSON tree.
+Importing module AO211X2_9TSVT from JSON tree.
+Importing module AO211X1_9TSVT from JSON tree.
+Importing module AO211X0P5_9TSVT from JSON tree.
+Importing module ANTENNAX1_9TSVT from JSON tree.
+Importing module AND4X8_9TSVT from JSON tree.
+Importing module AND4X6_9TSVT from JSON tree.
+Importing module AND4X4_9TSVT from JSON tree.
+Importing module AND4X3_9TSVT from JSON tree.
+Importing module AND4X2_9TSVT from JSON tree.
+Importing module AND4X1_9TSVT from JSON tree.
+Importing module AND4X0P5_9TSVT from JSON tree.
+Importing module AND3X8_9TSVT from JSON tree.
+Importing module AND3X6_9TSVT from JSON tree.
+Importing module AND3X4_9TSVT from JSON tree.
+Importing module AND3X3_9TSVT from JSON tree.
+Importing module AND3X2_9TSVT from JSON tree.
+Importing module AND3X1_9TSVT from JSON tree.
+Importing module AND3X0P5_9TSVT from JSON tree.
+Importing module AND2X8_9TSVT from JSON tree.
+Importing module AND2X6_9TSVT from JSON tree.
+Importing module AND2X4_9TSVT from JSON tree.
+Importing module AND2X3_9TSVT from JSON tree.
+Importing module AND2X2_9TSVT from JSON tree.
+Importing module AND2X1_9TSVT from JSON tree.
+Importing module AND2X0P5_9TSVT from JSON tree.
+Importing module ADDHX4_9TSVT from JSON tree.
+Importing module ADDHX2_9TSVT from JSON tree.
+Importing module ADDHX1_9TSVT from JSON tree.
+Importing module ADDHX0P5_9TSVT from JSON tree.
+Importing module ADDHCINX4_9TSVT from JSON tree.
+Importing module ADDHCINX2_9TSVT from JSON tree.
+Importing module ADDHCINX1_9TSVT from JSON tree.
+Importing module ADDHCINX0P5_9TSVT from JSON tree.
+Importing module ADDFX4_9TSVT from JSON tree.
+Importing module ADDFX2_9TSVT from JSON tree.
+Importing module ADDFX1_9TSVT from JSON tree.
+Importing module ADDFX0P5_9TSVT from JSON tree.
+Importing module ADDFCINX4_9TSVT from JSON tree.
+Importing module ADDFCINX2_9TSVT from JSON tree.
+Importing module ADDFCINX1_9TSVT from JSON tree.
+Importing module ADDFCINX0P5_9TSVT from JSON tree.
+
+2. Executing HIERARCHY pass (managing design hierarchy).
+
+2.1. Analyzing design hierarchy..
+Top module:  \ds_axi_stream
+
+2.2. Analyzing design hierarchy..
+Top module:  \ds_axi_stream
+Removed 0 unused modules.
+
+3. Executing CHECK pass (checking for obvious problems).
+Checking module ds_axi_stream...
+Found and reported 0 problems.
+
+4. Printing statistics.
+
+=== ds_axi_stream ===
+
+        +----------Local Count, excluding submodules.
+        |        +-Local Area, excluding submodules.
+        |        |
+     9961        - wires
+    12714        - wire bits
+       48        - public wires
+     2545        - public wire bits
+       26        - ports
+      750        - port bits
+    11964 3.96E+04 cells
+        3     6.48   AND2X1_9TSVT
+        1     2.52   AND2X2_9TSVT
+        1     4.32   AND2X4_9TSVT
+        5     12.6   AND3X0P5_9TSVT
+        1     2.52   AND3X1_9TSVT
+        6    17.28   AND4X0P5_9TSVT
+        1     2.88   AND4X1_9TSVT
+       42   120.96   AO211X0P5_9TSVT
+        3     8.64   AO211X1_9TSVT
+      111   279.72   AO21X0P5_9TSVT
+        4    10.08   AO21X1_9TSVT
+        9     32.4   AO221X1_9TSVT
+        4    12.96   AO22X0P5_9TSVT
+        1     3.24   AO22X1_9TSVT
+        9    25.92   AO31X0P5_9TSVT
+        3     8.64   AO31X1_9TSVT
+      291   733.32   AOI211X0P5_9TSVT
+      282   710.64   AOI211X1_9TSVT
+       11    47.52   AOI211X2_9TSVT
+      100      252   AOI21BBX0P5_9TSVT
+        1     2.52   AOI21BBX1_9TSVT
+     1059  2287.44   AOI21X0P5_9TSVT
+       11    23.76   AOI21X1_9TSVT
+        2      7.2   AOI21X2_9TSVT
+      119   385.56   AOI221X0P5_9TSVT
+        2     6.48   AOI221X1_9TSVT
+      445   1121.4   AOI22X0P5_9TSVT
+       26    65.52   AOI31X0P5_9TSVT
+       11    27.72   AOI31X1_9TSVT
+        4    18.72   AOI31X2_9TSVT
+        1     2.88   AOI32X0P5_9TSVT
+      377   542.88   BUFX0P5_9TSVT
+      644   927.36   BUFX1_9TSVT
+       43    92.88   BUFX2_9TSVT
+        1     2.52   BUFX3_9TSVT
+      584   2102.4   BUFX4_9TSVT
+        1     5.76   BUFX8_9TSVT
+      153   330.48   CLKAND2X0P5_9TSVT
+        2     4.32   CLKAND2X1_9TSVT
+      121   174.24   CLKBUFX0P5_9TSVT
+       80    115.2   CLKBUFX1_9TSVT
+        2     4.32   CLKBUFX2_9TSVT
+        1      3.6   CLKBUFX4_9TSVT
+      376   406.08   CLKINVX0P5_9TSVT
+        7     7.56   CLKINVX1_9TSVT
+      142   562.32   CLKMX2X0P5_9TSVT
+     1067  1536.48   CLKNAND2X0P5_9TSVT
+        2     2.88   CLKNAND2X1_9TSVT
+        2     8.64   CLKXOR2X1_9TSVT
+      254   1828.8   DFFQX1_9TSVT
+     1280  12441.6   EDFFQX1_9TSVT
+        4     4.32   INVX1_9TSVT
+       51   165.24   MAOI222X1_9TSVT
+       19    54.72   MAOI22X0P5_9TSVT
+        8    23.04   MOAI22X0P5_9TSVT
+        2     5.76   MOAI22X1_9TSVT
+       81    583.2   MX3X0P5_9TSVT
+      128  1244.16   MX4X0P5_9TSVT
+       29   146.16   MXI2X0P5_9TSVT
+        8    63.36   MXI3X0P5_9TSVT
+      132  1378.08   MXI4X0P5_9TSVT
+      108   233.28   NAND2BX0P5_9TSVT
+        1     2.16   NAND2BX1_9TSVT
+        1     3.24   NAND2BX2_9TSVT
+        1     5.76   NAND2BX4_9TSVT
+        2     2.88   NAND2X0P5_9TSVT
+        2     2.88   NAND2X1_9TSVT
+        8    20.16   NAND3BX0P5_9TSVT
+       49   105.84   NAND3X0P5_9TSVT
+        6    12.96   NAND3X1_9TSVT
+        4    12.96   NAND4BX0P5_9TSVT
+       26    65.52   NAND4X0P5_9TSVT
+        2     5.04   NAND4X1_9TSVT
+      314   678.24   NOR2BX0P5_9TSVT
+       14    30.24   NOR2BX1_9TSVT
+     1150     1656   NOR2X0P5_9TSVT
+        5      7.2   NOR2X1_9TSVT
+        1     2.52   NOR2X2_9TSVT
+        1     3.24   NOR3BBX1_9TSVT
+        5     12.6   NOR3BX0P5_9TSVT
+        1     2.52   NOR3BX1_9TSVT
+        1     4.68   NOR3BX2_9TSVT
+       31    66.96   NOR3X0P5_9TSVT
+        3     6.48   NOR3X1_9TSVT
+        1     4.68   NOR3X3_9TSVT
+       18    51.84   NOR4BX0P5_9TSVT
+        1     2.88   NOR4BX1_9TSVT
+       30     75.6   NOR4X0P5_9TSVT
+        2     5.04   NOR4X1_9TSVT
+        1     4.68   NOR4X2_9TSVT
+        1    12.24   NOR4X6_9TSVT
+      133   383.04   OA211X0P5_9TSVT
+       21    60.48   OA211X1_9TSVT
+       52   131.04   OA21X0P5_9TSVT
+        3     7.56   OA21X1_9TSVT
+        1     2.88   OA21X2_9TSVT
+        4    15.84   OA221X0P5_9TSVT
+        2     7.92   OA221X1_9TSVT
+        2     8.64   OA222X1_9TSVT
+       12    38.88   OA22X0P5_9TSVT
+        1     3.24   OA22X1_9TSVT
+        8    23.04   OA31X0P5_9TSVT
+        2     5.76   OA31X1_9TSVT
+      222   559.44   OAI211X0P5_9TSVT
+       12    30.24   OAI211X1_9TSVT
+        1     4.68   OAI211X2_9TSVT
+       31    78.12   OAI21BBX0P5_9TSVT
+      974  2103.84   OAI21X0P5_9TSVT
+        8    17.28   OAI21X1_9TSVT
+        1     3.96   OAI21X2_9TSVT
+       20     64.8   OAI221X0P5_9TSVT
+        3     9.72   OAI221X1_9TSVT
+        1      3.6   OAI222X1_9TSVT
+       31    78.12   OAI22X0P5_9TSVT
+       17    42.84   OAI31X0P5_9TSVT
+        4    10.08   OAI31X1_9TSVT
+        8    40.32   OAI31X2_9TSVT
+        2     5.76   OAI32X0P5_9TSVT
+      134   289.44   OR2X0P5_9TSVT
+        2     4.32   OR2X1_9TSVT
+        1     2.52   OR2X2_9TSVT
+       10     25.2   OR3X0P5_9TSVT
+       13    37.44   OR4X0P5_9TSVT
+        1     2.88   OR4X1_9TSVT
+      106   419.76   XNOR2X1_9TSVT
+        1     7.56   XNOR3X0P5_9TSVT
+       73   551.88   XNOR3X1_9TSVT
+        3    23.76   XNOR3X2_9TSVT
+        7    27.72   XOR2X0P5_9TSVT
+       57   225.72   XOR2X1_9TSVT
+       18   136.08   XOR3X0P5_9TSVT
+        2    15.12   XOR3X1_9TSVT
+
+   Chip area for module '\ds_axi_stream': 39623.040000
+     of which used for sequential elements: 14270.400000 (36.02%)
+
+5. Executing Verilog backend.
+Dumping module `\ds_axi_stream'.
+
+End of script. Logfile hash: f493f813d6, time: 0.81s, user: 0.61s, system: 0.13s, MEM: 287.39 MB peak
+Yosys 0.65 (git sha1 aec814bdf3071f7e0fd0fbe43f7f711e99d01e24, clang++ 21.0.0 -fPIC -O3)
+Time spent: 61% 1x stat (0 sec), 21% 2x write_verilog (0 sec), ...

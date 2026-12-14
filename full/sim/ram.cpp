@@ -69,14 +69,16 @@ int main(int argc,char **argv)try{
         trace.exceptions(std::ios::failbit|std::ios::badbit);
         trace.open(dir+"logits.f32",std::ios::binary);
     }
+    Verilated::randReset(2);
     Vds_soc t;
     const bool stalls=std::getenv("DS_STALL");
     uint64_t max_cycles=std::getenv("DS_LIMIT")?strtoull(std::getenv("DS_LIMIT"),nullptr,10):UINT64_MAX;
     uint64_t reads=0,tokens=0,cycles=0,steps=0;
     uint32_t previous=~0u;
-    t.clk=0;t.resetn=0;t.ram_ready=0;t.weight_ready=0;t.token_ready=0;t.eval();
+    t.clk=0;t.rst_n=0;t.ram_ready=0;t.weight_ready=0;t.token_ready=0;t.eval();
+    for(int i=0;i<6;i++){t.clk=1;t.eval();t.clk=0;t.eval();}
     while(!t.halted && !t.trap && cycles<max_cycles){
-        t.resetn=cycles>=6;
+        t.rst_n=cycles>=6;
         unsigned r=stalls?draw():~0u;
         t.ram_ready=(r&7)!=0;t.weight_ready=(r&56)!=0;t.token_ready=(r&64)!=0;
         t.eval();
@@ -101,15 +103,15 @@ int main(int argc,char **argv)try{
             t.weight_data=0;memcpy(&t.weight_data,m.p+off,std::min<uint64_t>(t.weight_bytes,m.size-off));
         }
         t.eval();
-        if(t.resetn && t.ram_valid && t.ram_ready && t.ram_strb){
+        if(t.rst_n && t.ram_valid && t.ram_ready && t.ram_strb){
             for(int i=0;i<4;i++)if(t.ram_strb&(1<<i))cell[i]=t.ram_wdata>>(8*i);
         }
-        if(t.resetn && t.weight_valid && t.weight_ready)reads++;
-        if(t.resetn && t.token_valid && t.token_ready){
+        if(t.rst_n && t.weight_valid && t.weight_ready)reads++;
+        if(t.rst_n && t.token_valid && t.token_ready){
             if(columns)trace.write(reinterpret_cast<char*>(ram+0x05400000),columns*4);
             std::cout<<"TOKEN "<<t.token_id<<std::endl;tokens++;
         }
-        if(t.resetn && previous!=t.progress){
+        if(t.rst_n && previous!=t.progress){
             previous=t.progress;steps++;
             if((previous&255)==0 || (previous&255)==39 || getenv("DS_VERBOSE"))
                 std::cerr<<"pos="<<(previous>>8)<<" layer="<<(previous&255)<<" cycles="<<cycles<<" reads="<<reads<<std::endl;

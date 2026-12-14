@@ -126,8 +126,9 @@ def rtl(args,raw):
         raise RuntimeError(f'refusing to overwrite {destination}')
     if args.prepare:fetch(raw)
     else:check_raw(raw)
-    is_axi=args.action=='axi'
+    is_axi=args.action in ('axi','burst')
     binary='build/axi/Vds_soc_axi' if is_axi else 'build/obj/Vds_soc'
+    if args.action=='burst':binary='build/burst/Vds_soc_burst'
     build=['make','PYTHON='+sys.executable,'build/release.elf']
     run(build+([] if args.action=='image' else [binary]))
     def pack(directory):
@@ -152,7 +153,7 @@ def rtl(args,raw):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action',choices=['doctor','audit','fetch','verify','convert','gpu','rtl','axi','image'])
+    parser.add_argument('action',choices=['doctor','audit','fetch','verify','convert','gpu','rtl','axi','burst','image'])
     parser.add_argument('--root',type=Path,default=ROOT/'build/data')
     parser.add_argument('--mp',type=int,choices=[1,2,4,8],default=8)
     parser.add_argument('--prompt',default='')

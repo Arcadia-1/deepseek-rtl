@@ -1,85 +1,160 @@
-// Expand packed AXI words into the MoE core's original beat order.
-// One 64-bit beat holds four BF16 gate entries, two routed FP4 groups
-// of eight, or one shared FP8 group of eight. Only consume on sink_ready.
-module ds_stream_dma(
-    input wire clk, resetn,
-    input wire [15:0] h, f,
-    input wire gate_start, expert_start, shared,
-    input wire [31:0] bias,
-    input wire [47:0] w1,s1,w3,s3,w2,s2,
-    output wire busy, request,
-    output wire [47:0] address,
-    output wire [3:0] read_bytes,
-    input wire ready,
-    input wire [63:0] data,
-    output wire send,
-    input wire sink_ready,
-    output wire [63:0] word,
-    output wire [7:0] scale
+// Registered read requests and payloads. No downstream ready -> valid path.
+// W1,W3 alternate by row. W2 follows all pairs. Each FP4 transfer carries
+// sixteen weights, FP8 carries eight. Scales are fetched once per 32 values.
+module ds_stream_dma (
+    input logic clk,
+    input logic rst_n,
+    input logic [15:0] h,
+    input logic [15:0] f,
+    input logic gate_start,
+    input logic expert_start,
+    input logic shared,
+    input logic [31:0] bias,
+    input logic [47:0] w1,
+    input logic [47:0] s1,
+    input logic [47:0] w3,
+    input logic [47:0] s3,
+    input logic [47:0] w2,
+    input logic [47:0] s2,
+    output logic busy,
+    output logic request,
+    output logic [47:0] address,
+    output logic [3:0] read_bytes,
+    output logic [34:0] stream_bytes,
+    input logic ready,
+    input logic [63:0] data,
+    output logic send,
+    input logic sink_ready,
+    output logic [63:0] word,
+    output logic [7:0] scale
 );
-    localparam IDLE=0,GATE=1,SCALE=2,DATA=3;
-    reg [1:0] state, matrix;
-    reg [15:0] row, col;
-    reg [31:0] saved_bias;
-    reg [47:0] gate_ptr;
-    reg [47:0] gate_tail;
-    reg [31:0] routed_tail;
-    reg [63:0] scales;
-    wire [15:0] k=matrix==2 ? f : h;
-    wire [31:0] offset=(row*k)+{16'b0,col};
-    wire [31:0] scale_offset=((shared ? {21'd0,row[15:5]} : {16'b0,row})*k+{16'b0,col})>>5;
-    wire [47:0] wbase=matrix==0 ? w1 : matrix==1 ? w3 : w2;
-    wire [47:0] sbase=matrix==0 ? s1 : matrix==1 ? s3 : s2;
-    // Narrow test graphs have fewer than eight scales per row. Never
-    // read a partial scale group as a full word at a tensor boundary.
-    wire pack_scales=k[7:0]==0;
-    wire cached_gate=state==GATE && (|col[1:0]);
-    wire cached_fp4=state==DATA && !shared && col[3];
-    wire cached=cached_gate || cached_fp4;
-    wire payload=state==GATE || state==DATA;
-    assign read_bytes=state==SCALE && !pack_scales ? 4'd1 : 4'd8;
-    assign busy=state!=IDLE;
-    assign request=state==SCALE || (payload && !cached && sink_ready);
-    assign address=state==GATE ? gate_ptr :
-        state==SCALE ? sbase+{16'b0,scale_offset} :
-        wbase+{16'b0,(shared ? offset : (offset>>1))};
-    assign send=payload && sink_ready && (cached || ready);
-    assign word=state==GATE ? {saved_bias,16'b0,cached_gate ? gate_tail[15:0] : data[15:0]} :
-        shared ? data : {32'd0,cached_fp4 ? routed_tail : data[31:0]};
-    assign scale=scales[7:0];
-    always @(posedge clk) begin
-        if(!resetn) begin state<=IDLE; scales<=0; end
-        else case(state)
-            IDLE: begin
-                col<=0; row<=0; matrix<=0;
-                if(gate_start) begin gate_ptr<=w1; saved_bias<=bias; state<=GATE; end
-                else if(expert_start) state<=SCALE;
+    typedef enum logic [2:0] {
+        Idle,
+        Gate,
+        GateOut,
+        SelectScale,
+        Scale,
+        Data,
+        DataOut
+    } state_t;
+    state_t state;
+    logic [1:0] matrix;
+    logic [15:0] row, col;
+    logic [31:0] saved_bias;
+    logic [63:0] payload, scales;
+    logic [47:0] weight_ptr[0:2], scale_ptr[0:2], scale_base[0:2];
+    wire [15:0] width_k = matrix == 2 ? f : h;
+    wire packed_scale = width_k[7:0] == 0;
+    wire [15:0] next_col = col + (shared ? 16'd8 : 16'd16);
+    wire [47:0] next_scale = address + {44'd0, read_bytes};
+    wire [15:0] left = width_k-col;
+    assign stream_bytes=state==Gate ? {18'd0,h-col,1'b0} :
+        state==Data ? {19'd0,shared ? left : left>>1} : 0;
+    assign busy = state != Idle;
+    assign request = state == Gate || state == Data || state == Scale;
+    assign send = state == GateOut || state == DataOut;
+    assign word = state == GateOut ? {saved_bias, 16'b0, payload[15:0]} : payload;
+    assign scale = scales[7:0];
+    always_ff @(posedge clk) begin
+        if (!rst_n) begin
+            state <= Idle;
+            row <= 0;
+            col <= 0;
+            matrix <= 0;
+            address <= 0;
+            scales <= 0;
+            saved_bias <= 0;
+            read_bytes <= 0;
+            for (integer i = 0; i < 3; i = i + 1) begin
+                weight_ptr[i] <= 0;
+                scale_ptr[i]  <= 0;
+                scale_base[i] <= 0;
             end
-            GATE: if(send) begin
-                if(!cached_gate) begin
-                    gate_tail<=data[63:16]; gate_ptr<=gate_ptr+8;
-                end else gate_tail<={16'd0,gate_tail[47:16]};
-                col<=col+1'b1;
-                if(col+1'b1==h) state<=IDLE;
-            end
-            SCALE: if(ready) begin scales<=data; state<=DATA; end
-            DATA: if(send) begin
-                if(!shared && !cached_fp4) routed_tail<=data[63:32];
-                col<=col+8;
-                if(col[4:0]==24) begin
-                    if(!pack_scales || col[7:5]==7) state<=SCALE;
-                    else scales<={8'd0,scales[63:8]};
+        end else
+            case (state)
+                Idle: begin
+                    col <= 0;
+                    row <= 0;
+                    matrix <= 0;
+                    if (gate_start) begin
+                        address <= w1;
+                        read_bytes <= 8;
+                        saved_bias <= bias;
+                        state <= Gate;
+                    end else if (expert_start) begin
+                        weight_ptr[0] <= w1;
+                        weight_ptr[1] <= w3;
+                        weight_ptr[2] <= w2;
+                        scale_ptr[0] <= s1;
+                        scale_ptr[1] <= s3;
+                        scale_ptr[2] <= s2;
+                        scale_base[0] <= s1;
+                        scale_base[1] <= s3;
+                        scale_base[2] <= s2;
+                        state <= SelectScale;
+                    end
                 end
-                if(col+8==k) begin
-                    col<=0;
-                    if(matrix==0) matrix<=1;
-                    else if(matrix==1) begin
-                        if(row+1'b1==f) begin matrix<=2; row<=0; end
-                        else begin matrix<=0; row<=row+1'b1; end
-                    end else if(row+1'b1==h) state<=IDLE;
-                    else row<=row+1'b1;
+                Gate:
+                if (ready) begin
+                    payload <= data;
+                    address <= address + 8;
+                    state   <= GateOut;
                 end
-            end
-        endcase
+                GateOut:
+                if (sink_ready) begin
+                    payload <= payload >> 16;
+                    col <= col + 1'b1;
+                    if (col + 1'b1 == h) state <= Idle;
+                    else if (&col[1:0]) state <= Gate;
+                end
+                SelectScale: begin
+                    address <= scale_ptr[matrix];
+                    read_bytes <= packed_scale ? 8 : 1;
+                    state <= Scale;
+                end
+                Scale:
+                if (ready) begin
+                    scales <= data;
+                    scale_ptr[matrix] <= next_scale;
+                    address <= weight_ptr[matrix];
+                    read_bytes <= 8;
+                    state <= Data;
+                end
+                Data:
+                if (ready) begin
+                    payload <= data;
+                    weight_ptr[matrix] <= address + 8;
+                    address <= address + 8;
+                    state <= DataOut;
+                end
+                DataOut:
+                if (sink_ready) begin
+                    col   <= next_col;
+                    state <= Data;
+                    if (next_col[4:0] == 0) begin
+                        if (!packed_scale || next_col[7:5] == 0) state <= SelectScale;
+                        else scales <= scales >> 8;
+                    end
+                    if (next_col == width_k) begin
+                        col <= 0;
+                        // Each shared tile reuses the same scale addresses
+                        // for 32 rows. Routed scales advance on every row.
+                        if (shared && !(&row[4:0])) scale_ptr[matrix] <= scale_base[matrix];
+                        else scale_base[matrix] <= scale_ptr[matrix];
+                        if (matrix == 0) matrix <= 1;
+                        else if (matrix == 1) begin
+                            if (row + 1'b1 == f) begin
+                                matrix <= 2;
+                                row <= 0;
+                            end else begin
+                                matrix <= 0;
+                                row <= row + 1'b1;
+                            end
+                        end else if (row + 1'b1 == h) state <= Idle;
+                        else row <= row + 1'b1;
+                    end
+                end
+                default: state <= Idle;
+            endcase
     end
 endmodule

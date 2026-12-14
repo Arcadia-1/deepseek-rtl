@@ -1,4 +1,3 @@
-build/venv/bin/python tests/axi_moe.py
 Verified 44 official layer 0 tensors. Synthetic BF16 input.
-AXI cycles=99204732 reads=19168334 writes=24333 tokens=5120 halted=1 status=0 trap=0
+AXI cycles=124281524 reads=19168334 writes=24333 tokens=5120 halted=1 status=0 trap=0
 PASS AXI MoE, 5120 outputs matched standalone hardware, BF16 SHA256 15dfa6560a33e007f238ec01f996abb1b31bc95c547891938f17911781405f69

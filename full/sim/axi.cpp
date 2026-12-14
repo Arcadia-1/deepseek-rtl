@@ -1,5 +1,12 @@
 // AXI4-Lite memory slave for the physical integration top. No DUT internals.
+#ifdef DS_BURST
+#include "Vds_soc_burst.h"
+#include <deque>
+using Model=Vds_soc_burst;
+#else
 #include "Vds_soc_axi.h"
+using Model=Vds_soc_axi;
+#endif
 #include <array>
 #include <cstring>
 #include <fstream>
@@ -64,10 +71,41 @@ int main(int argc,char **argv)try{
     bool snapshot=argc==3 && std::string(argv[2])=="--capture-layer0";
     if(argc!=2 && !snapshot)return 2;
     load(argv[1]);
-    Vds_soc_axi t;
-    t.clk=0;t.resetn=0;t.m_axi_rvalid=0;t.m_axi_bvalid=0;
+    Verilated::randReset(2);
+    Model t;
+#ifdef DS_BURST
+    struct Read {uint64_t addr,due; unsigned beats,width;};
+    std::deque<Read> queue;
+    uint64_t beats=0,bursts=0,peak=0,gaps=0,first=UINT64_MAX,last=0;
+    t.w_axi_arready=t.w_axi_rvalid=t.w_axi_rlast=t.w_axi_rresp=0;
+#endif
+    t.clk=0;t.rst_n=0;t.m_axi_rvalid=0;t.m_axi_bvalid=0;
     t.m_axi_rresp=0;t.m_axi_bresp=0;
     t.m_axi_arready=0;t.m_axi_awready=0;t.m_axi_wready=0;t.token_ready=0;t.eval();
+    t.cfg_valid=t.cfg_run=t.fault_clear=0;
+    auto tick=[&](){t.clk=1;t.eval();t.clk=0;t.eval();};
+    for(int i=0;i<6;i++)tick();
+    t.rst_n=1;tick();
+    if(std::getenv("DS_TEST_RESTART")){
+        // Start with a truncated entry, then soft-clear and boot the same SoC.
+        t.cfg_valid=1;t.cfg_data=1;tick();t.cfg_valid=0;
+        t.cfg_run=1;tick();t.cfg_run=0;
+        if(!t.fault_irq || !t.halted || t.status!=0x306 || t.cfg_ready)
+            throw std::runtime_error("missing configuration fault");
+        t.fault_clear=1;tick();t.fault_clear=0;tick();
+        if(t.fault_irq || t.halted || t.status || !t.cfg_ready)
+            throw std::runtime_error("configuration restart failed");
+        std::cerr<<"PASS top-level config fault, IRQ and soft clear before boot\n";
+    }
+    std::ifstream config(std::string(argv[1])+"/map.cfg",std::ios::binary);
+    if(!config)throw std::runtime_error("missing map.cfg");
+    char byte;
+    while(config.get(byte)){
+        if(!t.cfg_ready)throw std::runtime_error("configuration rejected");
+        t.cfg_data=uint8_t(byte);t.cfg_valid=1;tick();
+    }
+    t.cfg_valid=0;t.cfg_run=1;tick();t.cfg_run=0;
+    if(t.fault_irq || t.cfg_ready)throw std::runtime_error("invalid map");
     bool aw=false,w=false;
     uint64_t addr=0,data=0,reads=0,writes=0,tokens=0,n=0;
     unsigned mask=0;
@@ -76,12 +114,50 @@ int main(int argc,char **argv)try{
     for(;n<limit && !t.halted && !t.trap;n++){
         if(snapshot && t.progress==1)break;
         unsigned v=rnd();
-        t.resetn=n>=6;
+
         t.token_ready=(v&1)!=0;
         t.m_axi_arready=!t.m_axi_rvalid && (v&6);
         t.m_axi_awready=!aw && !t.m_axi_bvalid && (v&8);
         t.m_axi_wready=!w && !t.m_axi_bvalid && (v&16);
+#ifdef DS_BURST
+        t.w_axi_arready=queue.size()<16 && (v&0xE0);
+        if(!queue.empty() && !t.w_axi_rvalid && n>=queue.front().due && (v&0x1F00)){
+            const auto &read=queue.front();
+            t.w_axi_rvalid=1; t.w_axi_rlast=read.beats==1; t.w_axi_rresp=0;
+            // A sparse fixture may not contain the padding outside a tensor.
+            // Poison the missing lanes, and DECERR a wholly unmapped beat.
+            unsigned present=0;
+            for(int j=0;j<8;j++){
+                uint64_t a=(read.addr&~31ULL)+4*j;
+                if(a<read.addr || a>=read.addr+read.width){t.w_axi_rdata[j]=0xdeadbeef;continue;}
+                auto it=weights.upper_bound(a);
+                t.w_axi_rdata[j]=0x7fc17fc1;
+                if(it!=weights.begin()){
+                    --it;
+                    if(a-it->first+4<=it->second.size){
+                        std::memcpy(&t.w_axi_rdata[j],it->second.p+(a-it->first),4);
+                        present++;
+                    }
+                }
+            }
+            if(!present){ t.w_axi_rresp=3;std::cerr<<"Burst DECERR "<<read.addr<<"\n"; }
+            if(present*4<read.width) gaps++;
+        }
+#endif
         t.eval();
+#ifdef DS_BURST
+        if(t.w_axi_arvalid && first==UINT64_MAX)first=n;
+        const bool take_r=t.w_axi_rvalid && t.w_axi_rready;
+        if(t.w_axi_arready && t.w_axi_arvalid){
+            unsigned len=1u+t.w_axi_arlen;
+            auto a=t.w_axi_araddr;
+            unsigned width=1u<<t.w_axi_arsize;
+            if((width!=32 && width!=8) || t.w_axi_arburst!=1 || (a&(width-1)) ||
+               (a&4095)+width*len>4096 || a<ram_end)throw std::runtime_error("AXI burst geometry");
+            queue.push_back({a,n+30+((v>>16)%51),len,width});bursts++;
+            peak=std::max<uint64_t>(peak,queue.size());
+        }
+#endif
         bool ar=t.m_axi_arready && t.m_axi_arvalid;
         bool r=t.m_axi_rready && t.m_axi_rvalid;
         bool b=t.m_axi_bready && t.m_axi_bvalid;
@@ -90,6 +166,13 @@ int main(int argc,char **argv)try{
         if(t.m_axi_wvalid && t.m_axi_wready){w=true;data=t.m_axi_wdata;mask=t.m_axi_wstrb;}
         if(t.token_valid && t.token_ready){std::cout<<"TOKEN "<<t.token_id<<std::endl;tokens++;}
         t.clk=1;t.eval();t.clk=0;
+#ifdef DS_BURST
+        if(take_r){
+            t.w_axi_rvalid=0;
+            last=n;beats++;queue.front().addr+=queue.front().width;
+            if(--queue.front().beats==0)queue.pop_front();
+        }
+#endif
         if(r)t.m_axi_rvalid=0;
         if(b)t.m_axi_bvalid=0;
         if(ar){
@@ -120,6 +203,11 @@ int main(int argc,char **argv)try{
     }
     std::cerr<<"AXI cycles="<<n<<" reads="<<reads<<" writes="<<writes<<" tokens="<<tokens
              <<" halted="<<int(t.halted)<<" status="<<t.status<<" trap="<<int(t.trap)<<"\n";
+#ifdef DS_BURST
+    std::cerr<<"Burst latency=30..80 bursts="<<bursts<<" beats="<<beats
+             <<" peak_pending="<<peak<<" partial_fixture_beats="<<gaps<<" bus_window="<<(beats?last-first+1:0)<<"\n";
+    if(!t.status && (!queue.empty() || t.w_axi_arvalid))throw std::runtime_error("undrained reads");
+#endif
     bool ok=t.halted && !t.status && !t.trap && tokens;
     if(snapshot){
         ok=t.progress==1 && !t.trap && !t.halted && !t.status && !tokens;

@@ -1,0 +1,23 @@
+read_verilog -sv full/vendor/picorv32.v
+read_verilog -sv rtl/ds_pkg.sv rtl/ds_sram_dp.sv rtl/ds_rom.sv rtl/ds_bf_round.sv rtl/ds_chip.sv rtl/ds_dot8.sv rtl/ds_moe.sv rtl/ds_quant.sv rtl/ds_swiglu.sv full/rtl/ds_dense.sv full/rtl/ds_stream_dma.sv full/rtl/ds_cpu_cache.sv full/rtl/ds_soc.sv
+read_verilog -sv full/rtl/ds_weight_map.sv full/rtl/ds_axi_bridge.sv full/rtl/ds_axi_stream.sv full/rtl/ds_soc_burst.sv
+hierarchy -simcheck -top ds_soc_burst
+proc
+opt
+select -assert-none ds_stream_dma/t:$mul
+select -assert-count 1 ds_stream_dma/o:address
+select -assert-none ds_stream_dma/i:* %coe* %a ds_stream_dma/o:address %i
+select -assert-none ds_stream_dma/i:*ready %coe* %a ds_stream_dma/o:* %i
+select -assert-none ds_axi_bridge/i:*valid ds_axi_bridge/i:*ready %u %coe* %a ds_axi_bridge/o:* %i
+write_json full/build/hierarchy.json
+flatten
+opt_clean
+check -assert
+scc -expect 0
+select -assert-none t:$dlatch
+# Reject combinational input -> output handshake paths even in an acyclic
+# graph. Evaluate every public AXI, config and token handshake at once.
+select -assert-count 1 ds_soc_burst/i:w_axi_arready
+select -assert-count 1 ds_soc_burst/o:w_axi_arvalid
+select -assert-none ds_soc_burst/i:*ready ds_soc_burst/i:*valid %u %coe* %a ds_soc_burst/o:* %i
+select -assert-none ds_soc_burst/i:cfg_run %coe* %a ds_soc_burst/o:* %i

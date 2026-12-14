@@ -1,0 +1,107 @@
+OpenSTA 2.0.17 GITDIR-NOT Copyright (c) 2019, Parallax Software, Inc.
+License GPLv3: GNU GPL version 3 <http://gnu.org/licenses/gpl.html>
+
+This is free software, and you are free to change and redistribute it
+under certain conditions; type `show_copying' for details.
+This program comes with ABSOLUTELY NO WARRANTY; for details type `show_warranty'.
+Startpoint: _9284_ (rising edge-triggered flip-flop clocked by core)
+Endpoint: _9256_ (rising edge-triggered flip-flop clocked by core)
+Path Group: core
+Path Type: max
+
+    Delay      Time   Description
+-------------------------------------------------------------
+   0.0000    0.0000   clock core (rise edge)
+   0.0000    0.0000   clock network delay (ideal)
+   0.0000    0.0000 ^ _9284_/CK (EDFFQX1_9TSVT)
+   0.2071    0.2071 v _9284_/Q (EDFFQX1_9TSVT)
+   0.2563    0.4634 v _8362_/Y (OR4X4_9TSVT)
+   0.1375    0.6010 ^ _8363_/Y (NOR4X6_9TSVT)
+   0.1365    0.7375 ^ _8364_/Y (NOR4BX8_9TSVT)
+   0.1342    0.8717 ^ _8365_/Y (NOR4BX8_9TSVT)
+   0.1342    1.0059 ^ _8366_/Y (NOR4BX8_9TSVT)
+   0.1342    1.1401 ^ _8367_/Y (NOR4BX8_9TSVT)
+   0.1385    1.2786 ^ _8368_/Y (NOR4BX8_9TSVT)
+   0.1303    1.4089 v _8369_/Y (NAND4X3_9TSVT)
+   0.2699    1.6788 v _8370_/Y (OR4X4_9TSVT)
+   0.2570    1.9358 v _8371_/Y (OR4X4_9TSVT)
+   0.2607    2.1965 v _8372_/Y (OR4X4_9TSVT)
+   0.2661    2.4626 v _8373_/Y (OR4X4_9TSVT)
+   0.2634    2.7260 v _8374_/Y (OR4X2_9TSVT)
+   0.1469    2.8729 ^ _8464_/Y (NOR4X3_9TSVT)
+   0.1312    3.0042 ^ _8465_/Y (MX3X2_9TSVT)
+   0.0999    3.1041 v _8484_/Y (OAI211X1_9TSVT)
+   0.2443    3.3484 v _8728_/Y (OA31X0P5_9TSVT)
+   0.0970    3.4454 ^ _8786_/Y (NOR4X4_9TSVT)
+   0.1372    3.5826 ^ _8817_/Y (NOR4BBX4_9TSVT)
+   0.2047    3.7872 ^ _8818_/Y (AND4X2_9TSVT)
+   0.1203    3.9076 ^ _8827_/Y (NOR4BX4_9TSVT)
+   0.1788    4.0864 ^ _8839_/Y (AND4X4_9TSVT)
+   0.0925    4.1789 v _8844_/Y (NAND4X4_9TSVT)
+   0.1465    4.3254 ^ _8847_/Y (NOR4BBX6_9TSVT)
+   0.2081    4.5335 ^ _8849_/Y (AND4X2_9TSVT)
+   0.1278    4.6613 v _8850_/Y (NAND4X4_9TSVT)
+   0.1683    4.8295 ^ _8851_/Y (NOR4X6_9TSVT)
+   0.1486    4.9781 v _8852_/Y (NAND4X4_9TSVT)
+   0.1744    5.1526 ^ _8853_/Y (NOR4X6_9TSVT)
+   0.1328    5.2854 v _8854_/Y (NAND4X3_9TSVT)
+   0.1415    5.4269 ^ _8855_/Y (NOR3X1_9TSVT)
+   0.0811    5.5080 v _8856_/Y (AOI21X0P5_9TSVT)
+   0.0713    5.5793 ^ _8858_/Y (MOAI22X1_9TSVT)
+   0.0000    5.5793 ^ _9256_/D (EDFFQX1_9TSVT)
+             5.5793   data arrival time
+
+  10.0000   10.0000   clock core (rise edge)
+   0.0000   10.0000   clock network delay (ideal)
+  -0.1000    9.9000   clock uncertainty
+   0.0000    9.9000   clock reconvergence pessimism
+             9.9000 ^ _9256_/CK (EDFFQX1_9TSVT)
+  -0.1927    9.7073   library setup time
+             9.7073   data required time
+-------------------------------------------------------------
+             9.7073   data required time
+            -5.5793   data arrival time
+-------------------------------------------------------------
+             4.1280   slack (MET)
+
+
+Startpoint: row_end (input port clocked by core)
+Endpoint: _9260_ (rising edge-triggered flip-flop clocked by core)
+Path Group: core
+Path Type: min
+
+    Delay      Time   Description
+-------------------------------------------------------------
+   0.0000    0.0000   clock core (rise edge)
+   0.0000    0.0000   clock network delay (ideal)
+   0.1000    0.1000 v input external delay
+   0.0000    0.1000 v row_end (in)
+   0.0000    0.1000 v _9260_/D (EDFFQX1_9TSVT)
+             0.1000   data arrival time
+
+   0.0000    0.0000   clock core (rise edge)
+   0.0000    0.0000   clock network delay (ideal)
+   0.0300    0.0300   clock uncertainty
+   0.0000    0.0300   clock reconvergence pessimism
+             0.0300 ^ _9260_/CK (EDFFQX1_9TSVT)
+  -0.0562   -0.0262   library hold time
+            -0.0262   data required time
+-------------------------------------------------------------
+            -0.0262   data required time
+            -0.1000   data arrival time
+-------------------------------------------------------------
+             0.1262   slack (MET)
+
+
+worst slack 4.1280
+tns 0.0000
+Group                   Internal   Switching     Leakage       Total
+                           Power       Power       Power       Power
+--------------------------------------------------------------------
+Sequential           1.17563e-03 2.33199e-05 2.70118e-05 1.22597e-03  44.1%
+Combinational        1.36350e-03 1.51480e-04 3.77705e-05 1.55275e-03  55.9%
+Macro                0.00000e+00 0.00000e+00 0.00000e+00 0.00000e+00   0.0%
+Pad                  0.00000e+00 0.00000e+00 0.00000e+00 0.00000e+00   0.0%
+--------------------------------------------------------------------
+Total                2.53912e-03 1.74800e-04 6.47820e-05 2.77870e-03 100.0%
+                           91.4%        6.3%        2.3%

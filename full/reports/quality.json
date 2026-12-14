@@ -1,0 +1,14 @@
+{
+  "positions": 2,
+  "vocabulary": 64,
+  "relative_l2": [
+    0.002832903501161552,
+    0.05861897423812796
+  ],
+  "kl_ref_to_rtl_nats": [
+    8.266182473475652e-07,
+    0.00034851957458809286
+  ],
+  "top1_agreement": 1.0,
+  "first_top1_mismatch": null
+}

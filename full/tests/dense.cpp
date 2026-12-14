@@ -10,6 +10,16 @@
 #include <stdexcept>
 #include <random>
 constexpr uint64_t W=(7ULL<<40)+0x1004, S=(8ULL<<40)+0x2000;
+#ifdef DS_WIDE
+constexpr unsigned Words=4;
+static void drive(Vds_dense &t, unsigned i, uint64_t value){
+    t.data[i*2]=uint32_t(value);
+    t.data[i*2+1]=uint32_t(value>>32);
+}
+#else
+constexpr unsigned Words=1;
+static void drive(Vds_dense &t, unsigned, uint64_t value){t.data=value;}
+#endif
 static std::mt19937 rng(1214);
 static void check(bool pass,const char *msg){if(!pass)throw std::runtime_error(msg);}
 static uint32_t bits(float x){uint32_t u;std::memcpy(&u,&x,4);return u;}
@@ -21,8 +31,8 @@ static double fp8(unsigned a){
 static void tick(Vds_dense &t){t.clk=1;t.eval();t.clk=0;t.eval();}
 static void run(unsigned fmt,unsigned k,unsigned rows,bool stalls,bool invalid=false){
     Vds_dense t;
-    t.clk=0;t.resetn=0;t.push=t.start=t.ready=t.consume=0;t.eval();tick(t);
-    t.resetn=1; t.fmt=fmt;t.weights=W;t.scales=S;t.width_k=k;t.nrows=rows;
+    t.clk=0;t.rst_n=0;t.push=t.start=t.ready=t.consume=0;t.eval();tick(t);
+    t.rst_n=1; t.fmt=fmt;t.weights=W;t.scales=S;t.width_k=k;t.nrows=rows;
     std::vector<double> x(k);
     for(unsigned j=0;j<k;j++){
         t.x=(rng()&0x807f)|((125+rng()%4)<<7);
@@ -71,13 +81,18 @@ static void run(unsigned fmt,unsigned k,unsigned rows,bool stalls,bool invalid=f
         if(t.request){
             held=t.address;
             if(t.address>=S){
-                check(fmt==2 && t.read_bytes==1 && held==S+samples && samples<scales.size(),"scale layout");
-                t.data=scales[samples];
-                if(t.ready)samples++;
+                unsigned pack=Words==4 && k%256==0 ? 8 : 1;
+                check(fmt==2 && t.read_bytes==pack && held==S+samples &&
+                      samples+pack<=scales.size() && t.stream_bytes==0,"scale layout");
+                uint64_t value=0;
+                for(unsigned i=0;i<pack;i++)value|=uint64_t(scales[samples+i])<<(i*8);
+                drive(t,0,value);
+                if(t.ready)samples+=pack;
             }else{
-                check(t.read_bytes==8 && held==W+8*beats && beats<words.size(),"weight layout");
-                t.data=words[beats];
-                if(t.ready)beats++;
+                check(t.read_bytes==8*Words && held==W+8*beats && beats+Words<=words.size()
+                      && t.stream_bytes==8*(words.size()-beats),"weight layout");
+                for(unsigned i=0;i<Words;i++)drive(t,i,words[beats+i]);
+                if(t.ready)beats+=Words;
             }
         }
         wait=t.request && !t.ready;
@@ -94,11 +109,21 @@ static void run(unsigned fmt,unsigned k,unsigned rows,bool stalls,bool invalid=f
 }
 static void reject(unsigned fmt,unsigned k,unsigned pushed,unsigned rows){
     Vds_dense t;
-    t.clk=0;t.resetn=0;t.push=t.start=t.ready=t.consume=0;t.eval();tick(t);
-    t.resetn=1;t.fmt=fmt;t.width_k=k;t.nrows=rows;t.push=1;t.x=0x3f80;
+    t.clk=0;t.rst_n=0;t.push=t.start=t.ready=t.consume=0;t.eval();tick(t);
+    t.rst_n=1;t.fmt=fmt;t.width_k=k;t.nrows=rows;t.push=1;t.x=0x3f80;
     for(unsigned j=0;j<pushed;j++)tick(t);
     t.push=0;t.start=1;tick(t);
     check(t.fault && !t.busy && !t.request && !t.valid,"bad command accepted");
+    // A rejected command resets the write pointer. Retry without resetting
+    // and retire a complete zero-weight row to check sticky fault handling.
+    t.start=0;t.fmt=1;t.width_k=32;t.nrows=1;t.push=1;
+    for(unsigned j=0;j<32;j++)tick(t);
+    t.push=0;t.start=1;tick(t);t.start=0;t.ready=1;
+    for(unsigned j=0;j<Words;j++)drive(t,j,0);
+    for(unsigned j=0;j<100 && !t.valid;j++)tick(t);
+    check(!t.fault && t.valid && t.result==0,"restart after rejection failed");
+    t.consume=1;tick(t);
+    check(!t.fault && !t.busy,"restarted row did not retire");
     t.final();
 }
 int main(){
@@ -111,5 +136,5 @@ int main(){
         run(fmt,32768,2,true);
         run(fmt,32,1,true,true);
     }
-    std::cout<<"PASS dense: 15 arithmetic + 6 rejection cases, FP32/BF16/FP8, K=32..32768, 32-row scale reuse, stalls, nonfinite faults\n";
+    std::cout<<"PASS dense "<<8*Words<<" lanes: 15 arithmetic + 6 rejection/restart cases, FP32/BF16/FP8, K=32..32768, 32-row scale reuse, stalls, nonfinite faults\n";
 }

@@ -1,25 +1,48 @@
-// Q40.24 -> eight significant bits, round-to-nearest-even. The input
-// bounds in docs/design.md keep every nonzero value normal in BF16.
-module ds_bf_round(
-    input wire signed [63:0] number,
-    output wire signed [63:0] rounded,
-    output wire [15:0] bf16
+// Q40.24 to BF16, RNE. A sample accepted at edge N appears at N+4.
+// The high bit of the discarded field is guard. All lower bits form sticky.
+module ds_bf_round (
+    input logic clk,
+    input logic rst_n,
+    input logic take,
+    input logic signed [63:0] number,
+    output logic valid,
+    output logic signed [63:0] rounded,
+    output logic [15:0] bf16
 );
-    wire [63:0] mag = number[63] ? -number : number;
-    reg [5:0] p;
-    always @* begin
-        p=0;
-        for (integer n=0;n<64;n=n+1) if (mag[n]) p=n[5:0];
+    logic [3:0] pipe, sign_pipe;
+    logic [63:0] mag, aligned, restored;
+    logic [5:0] lead, exp_q;
+    logic [15:0] encoding, delayed;
+    wire [5:0] pos = ds_pkg::msb64(mag);
+    wire inc = aligned[55] && (|aligned[54:0] || aligned[56]);
+    wire [8:0] mant = {1'b0, aligned[63:56]} + {8'd0, inc};
+    logic [8:0] sig;
+    wire [7:0] exponent = 8'd103 + {2'b0, lead} + {7'b0, mant[8]};
+
+    always_ff @(posedge clk) begin
+        if (!rst_n) begin
+            pipe  <= 0;
+            valid <= 0;
+        end else begin
+            pipe  <= {pipe[2:0], take};
+            valid <= pipe[3];
+        end
+        sign_pipe <= {sign_pipe[2:0], number[63]};
+        if (take) mag <= number[63] ? -number : number;
+        if (pipe[0]) begin
+            lead <= pos;
+            aligned <= mag << (6'd63 - pos);
+        end
+        if (pipe[1]) begin
+            sig <= mant;
+            exp_q <= lead;
+            encoding <= aligned == 0 ? 0 : {sign_pipe[1], exponent, mant[6:0]};
+        end
+        if (pipe[2]) begin
+            restored<=exp_q>=7 ? {55'd0,sig}<<(exp_q-6'd7) : {55'd0,sig}>>(6'd7-exp_q);
+            delayed <= encoding;
+        end
+        if (pipe[3]) bf16 <= delayed;
+        if (pipe[3]) rounded <= sign_pipe[3] ? -$signed(restored) : $signed(restored);
     end
-    wire [5:0] cut = p>7 ? p-6'd7 : 0;
-    wire [63:0] half = 64'b1 << (cut-1'b1);
-    wire [63:0] low = mag & ((64'b1<<cut)-1'b1);
-    wire [7:0] top8 = 8'(mag>>cut);
-    wire inc = cut!=0 && (low>half || (low==half && top8[0]));
-    wire [8:0] mant = {1'b0,top8}+{8'b0,inc};
-    wire [63:0] restored = {55'b0,mant}<<cut;
-    wire [7:0] exponent = 8'd103+{2'b0,p}+{7'b0,mant[8]};
-    wire [6:0] fraction = p<7 ? 7'(mant << (6'd7-p)) : mant[6:0];
-    assign rounded = number[63] ? -$signed(restored) : $signed(restored);
-    assign bf16 = mag==0 ? 16'd0 : {number[63],exponent,fraction};
 endmodule

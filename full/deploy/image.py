@@ -137,7 +137,7 @@ def descriptors(source,small,sizes):
 
 def emit(args):
     out=args.out;out.mkdir(exist_ok=True,parents=True)
-    for file in ('memory.txt','axi.txt','axi.json'):(out/file).unlink(missing_ok=True)
+    for file in ('memory.txt','axi.txt','axi.json','map.cfg'):(out/file).unlink(missing_ok=True)
     source=Shards(args.headers or args.raw,bool(args.headers))
     ids,lookup=text_inputs(args.raw,args.prompt)
     emit_image(out,source,ids,lookup,args.new,headers=args.headers)

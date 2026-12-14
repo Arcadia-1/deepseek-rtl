@@ -1,0 +1,122 @@
+OpenSTA 2.0.17 GITDIR-NOT Copyright (c) 2019, Parallax Software, Inc.
+License GPLv3: GNU GPL version 3 <http://gnu.org/licenses/gpl.html>
+
+This is free software, and you are free to change and redistribute it
+under certain conditions; type `show_copying' for details.
+This program comes with ABSOLUTELY NO WARRANTY; for details type `show_warranty'.
+Warning: There are 7 unconstrained endpoints.
+  araddr[0]
+  araddr[1]
+  araddr[2]
+  araddr[3]
+  araddr[4]
+  arburst[0]
+  arburst[1]
+Startpoint: base[1] (input port clocked by core)
+Endpoint: _20566_ (rising edge-triggered flip-flop clocked by core)
+Path Group: core
+Path Type: max
+
+    Delay      Time   Description
+-------------------------------------------------------------
+   0.0000    0.0000   clock core (rise edge)
+   0.0000    0.0000   clock network delay (ideal)
+   0.3000    0.3000 v input external delay
+   0.0000    0.3000 v base[1] (in)
+   0.0520    0.3520 v _10206_/Y (OR2X2_9TSVT)
+   0.0511    0.4032 ^ _10208_/Y (AOI31X1_9TSVT)
+   0.0472    0.4504 ^ _10212_/Y (OA211X1_9TSVT)
+   0.0227    0.4731 v _10214_/Y (OAI31X1_9TSVT)
+   0.0623    0.5354 ^ _10215_/Y (MAOI222X1_9TSVT)
+   0.0481    0.5835 ^ _10219_/Y (OA211X1_9TSVT)
+   0.0227    0.6062 v _10221_/Y (OAI31X1_9TSVT)
+   0.0530    0.6592 ^ _10222_/Y (MAOI222X1_9TSVT)
+   0.0337    0.6928 v _10224_/Y (OAI211X1_9TSVT)
+   0.0500    0.7429 v _10226_/Y (AO31X1_9TSVT)
+   0.0492    0.7921 ^ _10227_/Y (MAOI222X1_9TSVT)
+   0.0337    0.8258 v _10230_/Y (OAI211X1_9TSVT)
+   0.0500    0.8758 v _10232_/Y (AO31X1_9TSVT)
+   0.0490    0.9248 ^ _10233_/Y (MAOI222X1_9TSVT)
+   0.0334    0.9582 v _10236_/Y (OAI211X1_9TSVT)
+   0.0559    1.0141 ^ _10238_/Y (AOI31X1_9TSVT)
+   0.0424    1.0565 ^ _10242_/Y (AO211X1_9TSVT)
+   0.0324    1.0890 v _10244_/Y (AOI31X1_9TSVT)
+   0.0388    1.1278 ^ _10247_/Y (AOI211X2_9TSVT)
+   0.0270    1.1548 v _10249_/Y (OAI31X1_9TSVT)
+   0.0490    1.2039 ^ _10250_/Y (MAOI222X1_9TSVT)
+   0.0244    1.2283 v _10252_/Y (OAI21X1_9TSVT)
+   0.0479    1.2762 ^ _10253_/Y (MAOI222X1_9TSVT)
+   0.0436    1.3198 ^ _10255_/Y (OA21X1_9TSVT)
+   0.0184    1.3382 v _10257_/Y (AOI21X1_9TSVT)
+   0.0469    1.3851 ^ _10258_/Y (MAOI222X1_9TSVT)
+   0.0221    1.4072 v _10260_/Y (AOI21X1_9TSVT)
+   0.0467    1.4539 ^ _10261_/Y (MAOI222X1_9TSVT)
+   0.0349    1.4887 ^ _10263_/Y (AO21X1_9TSVT)
+   0.0184    1.5071 v _10265_/Y (OAI21X1_9TSVT)
+   0.0464    1.5535 ^ _10266_/Y (MAOI222X1_9TSVT)
+   0.0625    1.6160 v _10357_/Y (XNOR3X1_9TSVT)
+   0.0886    1.7046 ^ _10358_/Y (NOR4BX0P5_9TSVT)
+   0.0414    1.7460 v _10360_/Y (AOI31X2_9TSVT)
+   0.0464    1.7923 ^ _10639_/Y (NOR4X6_9TSVT)
+   0.0354    1.8277 ^ _18477_/Y (NAND2BX4_9TSVT)
+   0.0322    1.8599 ^ _18478_/Y (BUFX8_9TSVT)
+   0.0369    1.8967 ^ _18528_/Y (BUFX3_9TSVT)
+   0.0336    1.9303 v _19081_/Y (OAI211X0P5_9TSVT)
+   0.0275    1.9579 ^ _19082_/Y (AOI21X1_9TSVT)
+   0.0000    1.9579 ^ _20566_/D (DFFQX1_9TSVT)
+             1.9579   data arrival time
+
+   2.0000    2.0000   clock core (rise edge)
+   0.0000    2.0000   clock network delay (ideal)
+  -0.1000    1.9000   clock uncertainty
+   0.0000    1.9000   clock reconvergence pessimism
+             1.9000 ^ _20566_/CK (DFFQX1_9TSVT)
+  -0.0240    1.8760   library setup time
+             1.8760   data required time
+-------------------------------------------------------------
+             1.8760   data required time
+            -1.9579   data arrival time
+-------------------------------------------------------------
+            -0.0819   slack (VIOLATED)
+
+
+Startpoint: _20687_ (rising edge-triggered flip-flop clocked by core)
+Endpoint: arsize[1] (output port clocked by core)
+Path Group: core
+Path Type: min
+
+    Delay      Time   Description
+-------------------------------------------------------------
+   0.0000    0.0000   clock core (rise edge)
+   0.0000    0.0000   clock network delay (ideal)
+   0.0000    0.0000 ^ _20687_/CK (DFFQX1_9TSVT)
+   0.0612    0.0612 ^ _20687_/Q (DFFQX1_9TSVT)
+   0.0356    0.0968 ^ ds_buf_11882/Y (BUFX1_9TSVT)
+   0.0000    0.0968 ^ arsize[1] (out)
+             0.0968   data arrival time
+
+   0.0000    0.0000   clock core (rise edge)
+   0.0000    0.0000   clock network delay (ideal)
+   0.0300    0.0300   clock uncertainty
+   0.0000    0.0300   clock reconvergence pessimism
+   0.0500    0.0800   output external delay
+             0.0800   data required time
+-------------------------------------------------------------
+             0.0800   data required time
+            -0.0968   data arrival time
+-------------------------------------------------------------
+             0.0168   slack (MET)
+
+
+worst slack -0.0819
+tns -20.5066
+Group                   Internal   Switching     Leakage       Total
+                           Power       Power       Power       Power
+--------------------------------------------------------------------
+Sequential           1.87907e-02 2.50082e-04 8.97135e-06 1.90498e-02  58.3%
+Combinational        1.07970e-02 2.79675e-03 8.45895e-06 1.36022e-02  41.7%
+Macro                0.00000e+00 0.00000e+00 0.00000e+00 0.00000e+00   0.0%
+Pad                  0.00000e+00 0.00000e+00 0.00000e+00 0.00000e+00   0.0%
+--------------------------------------------------------------------
+Total                2.95881e-02 3.04684e-03 1.74301e-05 3.26524e-02 100.0%
+                           90.6%        9.3%        0.1%

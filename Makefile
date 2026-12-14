@@ -1,5 +1,5 @@
 SHELL := /bin/bash
-RTL := $(sort $(wildcard rtl/*.sv))
+RTL := rtl/ds_pkg.sv $(filter-out rtl/ds_pkg.sv,$(sort $(wildcard rtl/*.sv)))
 ROM := rtl/silu.hex rtl/gate.hex
 PYTHON ?= python3
 JOBS ?= 4

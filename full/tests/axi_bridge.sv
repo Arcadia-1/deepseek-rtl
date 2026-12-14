@@ -1,7 +1,8 @@
 // Directed AXI handshakes, including independent AW/W stalls and split reads.
 `timescale 1ns/1ps
 module axi_bridge_test;
-    reg clk=0, resetn=0, ram_valid=0, weight_valid=0;
+    localparam [39:0] BASE=40'h0800000000, END48=40'h7ed00f6df0;
+    reg clk=0, rst_n=0, ram_valid=0, weight_valid=0;
     always #5 clk=~clk;
     reg [34:0] ram_addr;
     reg [31:0] ram_wdata;
@@ -20,19 +21,38 @@ module axi_bridge_test;
     reg m_axi_awready=0,m_axi_wready=0,m_axi_bvalid=0,m_axi_arready=0,m_axi_rvalid=0;
     reg [1:0] m_axi_bresp=0,m_axi_rresp=0;
     reg [63:0] m_axi_rdata;
+    logic clear=0, cfg_valid=0, cfg_run=0;
+    logic [7:0] cfg_data=0;
+    wire quiescent, mapped, running, cfg_error, cfg_ready;
+    wire [39:0] base, length;
+    ds_weight_map table_dut(.slot(weight_addr[47:40]),.*);
     ds_axi_bridge dut(.*);
+    task program_entry(input [87:0] entry);
+        integer j;
+        begin
+            for(j=10;j>=0;j=j-1) begin
+                cfg_valid=1; cfg_data=entry[8*j+:8]; tick();
+            end
+            cfg_valid=0;
+        end
+    endtask
     task tick;
         @(negedge clk);
     endtask
     task reset_bus;
         begin
-            ram_valid=0; weight_valid=0; resetn=0; tick(); tick();
-            resetn=1; tick();
+            ram_valid=0; weight_valid=0; rst_n=0; tick(); tick();
+            rst_n=1; tick();
+            program_entry({8'd1,BASE,40'd8192});
+            program_entry({8'd48,END48-40'd101537926640,40'd101537926640});
+            cfg_run=1;tick();cfg_run=0;
+            if(!running || cfg_error || cfg_ready)$fatal(1,"cfg");
             if(fault!==0 || m_axi_arvalid || m_axi_awvalid || m_axi_wvalid)$fatal(1,"reset");
         end
     endtask
     task read_beat(input [39:0] addr,input [63:0] data,input [1:0] resp);
         begin
+            if(!m_axi_arvalid) tick();
             repeat(3) begin
                 if(!m_axi_arvalid || m_axi_araddr!==addr || m_axi_arprot!==0)$fatal(1,"AR %h expected %h",m_axi_araddr,addr);
                 tick();
@@ -67,7 +87,6 @@ module axi_bridge_test;
         end
     endtask
     integer i;
-    localparam [39:0] BASE=40'h0800000000, END48=40'h7ed00f6df0;
     initial begin
         reset_bus();
         for(i=0;i<8;i=i+1)begin
@@ -83,7 +102,7 @@ module axi_bridge_test;
         if(!weight_ready || weight_data[31:0]!==32'h08070605)$fatal(1,"narrow read");
         weight_valid=0; weight_bytes=8; tick();
         // Both clients contending. RAM must win after a weight read.
-        weight_valid=1; weight_addr={8'd48,40'd101537926639};
+        weight_bytes=1; weight_valid=1; weight_addr={8'd48,40'd101537926639};
         ram_valid=1; ram_addr=35'h400000004; ram_strb=0; tick();
         read_beat(40'h0400000000,64'hdecafbad12345678,0);
         if(!ram_ready || weight_ready || ram_rdata!==32'hdecafbad)$fatal(1,"RAM arbitration");
@@ -99,12 +118,32 @@ module axi_bridge_test;
         reset_bus(); ram_valid=1; ram_strb=0; ram_addr=0; tick();
         read_beat(0,0,3);
         if(fault!==3 || ram_ready)$fatal(1,"RRESP");
-        reset_bus(); weight_valid=1; weight_addr={8'd48,40'd101537926640}; tick();
+        reset_bus(); weight_valid=1; weight_addr={8'd48,40'd101537926640}; tick(); tick();
         if(fault!==1 || m_axi_arvalid)$fatal(1,"range");
-        reset_bus(); weight_valid=1; weight_addr={8'd49,40'd0}; tick();
+        reset_bus(); weight_valid=1; weight_addr={8'd49,40'd0}; tick(); tick();
         if(fault!==1 || m_axi_arvalid)$fatal(1,"bad shard");
         reset_bus(); ram_valid=1; ram_addr=1; tick();
         if(fault!==2 || m_axi_arvalid)$fatal(1,"alignment");
+        ram_valid=0; clear=1; tick(); clear=0;
+        if(fault || !cfg_ready || !quiescent)$fatal(1,"soft clear");
+        program_entry({8'd1,40'h2300000000,40'd16});
+        cfg_run=1; tick(); cfg_run=0;
+        weight_addr={8'd1,40'd8}; weight_bytes=8; weight_valid=1; tick();
+        read_beat(40'h2300000008,64'd314,0);
+        if(!weight_ready || weight_data!==314)$fatal(1,"relocation");
+        weight_valid=0; tick();
+        weight_addr={8'd1,40'd9}; weight_valid=1; tick(); tick();
+        if(fault!==1 || m_axi_arvalid)$fatal(1,"partial overrun");
+        weight_valid=0; clear=1; tick(); clear=0;
+        program_entry({8'd1,40'hffffffffe0,40'd40});
+        if(!cfg_error || running)$fatal(1,"overflow");
+        clear=1; tick(); clear=0;
+        program_entry({8'd1,BASE+40'd8,40'd16});
+        if(!cfg_error || running)$fatal(1,"not burst aligned");
+        clear=1; tick(); clear=0;
+        program_entry({8'd1,40'd0,40'd16});
+        if(!cfg_error || running)$fatal(1,"RAM alias");
+        $display("PASS mapping reload, soft recovery, partial overrun, 40-bit overflow, RAM alias");
         $display("PASS AXI4-Lite offsets=8 page split EOF arbitration writes=30 AW/W stalls RRESP BRESP address faults reset");
         $finish;
     end

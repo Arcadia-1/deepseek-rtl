@@ -1,7 +1,7 @@
 // Verify a real synchronous lookup, aliases including high bank bits, stalled
 // write-through stores, partial-store invalidation, and reset after a hot line.
 module cpu_cache_test;
-    reg clk=0,resetn=0,look_read=0,cpu_valid=0,ram_ready=0;
+    reg clk=0,rst_n=0,look_read=0,cpu_valid=0,ram_ready=0;
     reg [11:0] look_index=0;
     reg [34:2] physical_word=0;
     reg [3:0] strb=0;
@@ -15,13 +15,13 @@ module cpu_cache_test;
     endtask
     task cold;
         begin
-            resetn=0; tick(); resetn=1; cpu_valid=1;
+            rst_n=0; tick(); rst_n=1; cpu_valid=1;
             repeat(4096) begin
                 #1; if(cpu_ready || ram_valid)$fatal(1,"invalidating");
                 tick();
             end
             if(!ram_valid || cpu_ready)$fatal(1,"startup miss");
-            ram_ready=1; tick(); ram_ready=0; cpu_valid=0;
+            ram_ready=1; tick(); ram_ready=0; tick(); cpu_valid=0;
         end
     endtask
     task access_word(input [34:0] addr,input [3:0] mask,input [31:0] data,
@@ -38,7 +38,9 @@ module cpu_cache_test;
                     tick();
                 end
                 ram_ready=1; ram_rdata=data; #1;
-                if(!cpu_ready || cpu_data!==data)$fatal(1,"response");
+                if(cpu_ready)$fatal(1,"combinational ack");
+                tick(); ram_ready=0; ram_rdata=~data; #1;
+                if(ram_valid || !cpu_ready || cpu_data!==data)$fatal(1,"response");
             end
             tick(); cpu_valid=0; ram_ready=0; strb=0;
         end

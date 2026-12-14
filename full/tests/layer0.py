@@ -16,7 +16,7 @@ import numpy as np
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'deploy'))
 from image import header,segments
-from physical import layout
+from physical import layout,program
 from run import URL
 from reference import bf,q8,sig,rms
 from vectors import FP8,quantize
@@ -63,6 +63,7 @@ def prepare():
     for (lo,hi),path in regions.items():
         fetch(path,name,lo,hi,hashes[path.name])
         lines.append(f'W {base+lo} {path}')
+    program(root)
     (root/'axi.txt').write_text('\n'.join(lines)+'\n')
     print('Verified BOS and',len(regions),'layer 0 ranges, bytes',10240+sum(b-a for a,b in regions),flush=True)
 
@@ -207,6 +208,6 @@ if __name__=='__main__':
     prepare()
     table=symbols()
     (root/'state.bin').unlink(missing_ok=True)
-    subprocess.run([ROOT/'build/axi/Vds_soc_axi',root,'--capture-layer0'],cwd=ROOT.parent,
+    subprocess.run([ROOT/('build/burst/Vds_soc_burst' if os.getenv('DS_BURST') else 'build/axi/Vds_soc_axi'),root,'--capture-layer0'],cwd=ROOT.parent,
                    check=True,env=dict(os.environ,DS_LIMIT='2500000000'))
     compare(table)

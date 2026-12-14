@@ -69,6 +69,7 @@ static void run(Vds_chip& d, const std::string& path, bool stalls,
     d.host_gate=!native;
     command(d,h/32,f/32);
     uint32_t cycles=0, sent=0, received=0, dispatch=0;
+    unsigned matrix_start=0, matrix_cycles=0;
     bool req_held=false,out_held=false;
     unsigned last_id=0,last_coeff=0;
     uint64_t last_out=0; unsigned last_bf=0;
@@ -98,8 +99,9 @@ static void run(Vds_chip& d, const std::string& path, bool stalls,
                 check(d.req_id==meta[2+dispatch] && d.req_alpha==meta[9+dispatch],
                       "ID/alpha mismatch at request "+std::to_string(dispatch));
             }
-            ++dispatch;
+            ++dispatch; matrix_start=cycles;
         }
+        if(accepted && dispatch && sent+1==allowed)matrix_cycles+=cycles-matrix_start;
         if (d.out_valid && d.out_ready) {
             check(received<h && dispatch==7,"unexpected row");
             int64_t got=static_cast<int64_t>(d.out_data);
@@ -128,6 +130,10 @@ static void run(Vds_chip& d, const std::string& path, bool stalls,
                     path.c_str(),h,f,dispatch,sent,received,cycles,stalls);
     }
     if (!save.empty()) {
+        double active=double(per)*7/matrix_cycles;
+        check(active>=0.95,"MoE active-cycle ratio below 95 percent");
+        std::printf("Matrix intake active=%u window=%u utilization=%.6f (all experts, no external stalls)\n",
+                    per*7,matrix_cycles,active);
         std::ofstream out(save,std::ios::binary);
         out.write(reinterpret_cast<const char*>(observed.data()),8*h);
         check(out.good(),"failed to store output");

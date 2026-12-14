@@ -5,7 +5,7 @@ import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'deploy'))
 from image import ROOT,header,segments
 from run import URL
-from physical import layout
+from physical import layout,program
 digests={
     'embed.weight': 'd1226f4f5eddd940a83c541d8b06ec19cf8c8111d759276710868d6e7ba21242',
     'layers.0.attn_norm.weight':'13b97924715cab3c2689fcb87bf787154154a2713e4db13d56d93fc9b393739c',
@@ -16,8 +16,9 @@ axi='--axi' in sys.argv
 physical={i:p for i,p,_,_,_ in layout()}
 rows=[]
 
-work=ROOT/'build/probe'
+work=ROOT/('build/axi-probe' if axi else 'build/probe')
 work.mkdir(exist_ok=True,parents=True)
+if axi:program(work)
 mem=[]
 def add(addr,name,blob):
     (work/name).write_bytes(blob)
@@ -58,9 +59,15 @@ struct.pack_into('<QQ',desc,11*16,w,s)
 add(0x4000000,'tensors.bin',desc)
 (work/('axi.txt' if axi else 'memory.txt')).write_text('\n'.join(mem+rows)+'\n')
 env=dict(os.environ,DS_STALL='1',DS_LIMIT='400000000')
-sim='build/axi/Vds_soc_axi' if axi else 'build/obj/Vds_soc'
+sim=('build/burst/Vds_soc_burst' if os.getenv('DS_BURST') else 'build/axi/Vds_soc_axi') if axi else 'build/obj/Vds_soc'
 res=subprocess.run([ROOT/sim,work],cwd=ROOT.parent,capture_output=True,text=True,env=env)
 print(res.stderr.strip(),flush=True);res.check_returncode()
+if axi and os.getenv('DS_BURST'):
+    import re
+    window=int(re.search(r'bus_window=(\d+)',res.stderr)[1])
+    ratio=len(W)/(32*window)
+    assert 0.80<=ratio<=1.0,ratio
+    print(f'PASS Q-A matrix payload={len(W)} window={window} bytes/cycle={len(W)/window:.3f} utilization={ratio:.3%}')
 capture=np.array([int(x.split()[1]) for x in res.stdout.splitlines() if x.startswith('TOKEN ')],dtype='<u4').view('<f4')
 assert len(capture)==11520
 before,after,out=np.split(capture,[5120,10240])

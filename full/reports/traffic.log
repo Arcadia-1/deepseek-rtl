@@ -1,10 +1,24 @@
-Mandatory subset only. No scales, gate, index, Engram, compression, CPU or prompt prefill.
-AXI reads                           490191c           packed
-FP8 attention                 5,064,622,080      633,077,760
-FP32 hyper-connections           39,321,600       19,660,800
-BF16 vocabulary head            661,913,600      165,478,400
-FP4 routed experts            1,061,683,200      530,841,600
-FP8 shared expert               176,947,200      176,947,200
-total reads                   7,004,487,680    1,526,005,760
-minimum clocks               28,017,950,720    6,104,023,040
-At a hypothetical 100 MHz: at least 280.180 s vs 61.040 s per decode step.
+Scenario 100 MHz, 256 bits, 32.000 B/cycle, 3.200 GB/s
+Excludes scales, gate, index, Engram, compression, CPU, cache/KV and prefill.
+matrix                              MACs           bytes  MAC/cy   compute cyc       bus cyc     floor cyc
+FP8 attention              5,064,622,080   5,064,622,080      32   158,269,440   158,269,440   158,269,440
+FP32 hyper-connections        39,321,600     157,286,400       8     4,915,200     4,915,200     4,915,200
+BF16 vocabulary head         661,913,600   1,323,827,200      16    41,369,600    41,369,600    41,369,600
+FP4 routed experts         8,493,465,600   4,246,732,800       8 1,061,683,200   132,710,400 1,061,683,200
+FP8 shared expert          1,415,577,600   1,415,577,600       8   176,947,200    44,236,800   353,894,400
+Mandatory subset: 15,674,900,480 MACs, 12,208,046,080 B.
+AXI-Lite: >= 7,630,028,800 cycles (5 per aligned 8-byte weight read).
+Burst scenario: >= 1,620,131,840 cycles, >= 16.201 s/step, <= 0.0617 steps/s.
+For 1 steps/s: >= 12.208 GB/s payload, >= 157 sustained MACs/cycle, CPU 5% budget 5,000,000 cycles/step.
+Scenario 500 MHz, 256 bits, 32.000 B/cycle, 16.000 GB/s
+Excludes scales, gate, index, Engram, compression, CPU, cache/KV and prefill.
+matrix                              MACs           bytes  MAC/cy   compute cyc       bus cyc     floor cyc
+FP8 attention              5,064,622,080   5,064,622,080      32   158,269,440   158,269,440   158,269,440
+FP32 hyper-connections        39,321,600     157,286,400       8     4,915,200     4,915,200     4,915,200
+BF16 vocabulary head         661,913,600   1,323,827,200      16    41,369,600    41,369,600    41,369,600
+FP4 routed experts         8,493,465,600   4,246,732,800       8 1,061,683,200   132,710,400 1,061,683,200
+FP8 shared expert          1,415,577,600   1,415,577,600       8   176,947,200    44,236,800   353,894,400
+Mandatory subset: 15,674,900,480 MACs, 12,208,046,080 B.
+AXI-Lite: >= 7,630,028,800 cycles (5 per aligned 8-byte weight read).
+Burst scenario: >= 1,620,131,840 cycles, >= 3.240 s/step, <= 0.3086 steps/s.
+For 1 steps/s: >= 12.208 GB/s payload, >= 32 sustained MACs/cycle, CPU 5% budget 25,000,000 cycles/step.

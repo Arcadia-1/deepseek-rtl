@@ -1,0 +1,103 @@
+OpenSTA 2.0.17 GITDIR-NOT Copyright (c) 2019, Parallax Software, Inc.
+License GPLv3: GNU GPL version 3 <http://gnu.org/licenses/gpl.html>
+
+This is free software, and you are free to change and redistribute it
+under certain conditions; type `show_copying' for details.
+This program comes with ABSOLUTELY NO WARRANTY; for details type `show_warranty'.
+Warning: There is 1 unconstrained endpoint.
+  _13173_/D
+Startpoint: _13173_ (rising edge-triggered flip-flop clocked by core)
+Endpoint: _12906_ (rising edge-triggered flip-flop clocked by core)
+Path Group: core
+Path Type: max
+
+    Delay      Time   Description
+-------------------------------------------------------------
+   0.0000    0.0000   clock core (rise edge)
+   0.0000    0.0000   clock network delay (ideal)
+   0.0000    0.0000 ^ _13173_/CK (EDFFQX1_9TSVT)
+   0.2429    0.2429 v _13173_/Q (EDFFQX1_9TSVT)
+   0.2061    0.4489 v _09489_/Y (OR3X2_9TSVT)
+   0.1175    0.5664 v _09595_/Y (AOI21BBX0P5_9TSVT)
+   0.1045    0.6708 v _09596_/Y (OA21X1_9TSVT)
+   0.2252    0.8961 v _09601_/Y (OR4X0P5_9TSVT)
+   0.2179    1.1140 v _09615_/Y (OR4X0P5_9TSVT)
+   0.0685    1.1825 ^ _09616_/Y (OAI211X1_9TSVT)
+   0.0665    1.2490 v _09621_/Y (AOI211X1_9TSVT)
+   0.0846    1.3336 ^ _09625_/Y (OAI211X1_9TSVT)
+   0.1119    1.4455 v _09634_/Y (NAND4X1_9TSVT)
+   0.1074    1.5529 ^ _09638_/Y (AOI211X1_9TSVT)
+   0.0674    1.6203 v _09642_/Y (OAI21X1_9TSVT)
+   0.0717    1.6920 ^ _09643_/Y (MAOI22X1_9TSVT)
+   0.0893    1.7813 v _09650_/Y (OAI21X1_9TSVT)
+   0.1158    1.8971 ^ _09697_/Y (NOR3X4_9TSVT)
+   0.0848    1.9820 v _09740_/Y (NAND3X3_9TSVT)
+   0.1272    2.1091 v _09771_/Y (NAND4BX4_9TSVT)
+   0.1666    2.2757 v _09786_/Y (NAND4BBX4_9TSVT)
+   0.1578    2.4334 v _09795_/Y (NAND4BX4_9TSVT)
+   0.1564    2.5899 ^ _09800_/Y (NOR4BX6_9TSVT)
+   0.1528    2.7426 v _09866_/Y (NAND4X4_9TSVT)
+   0.1417    2.8844 ^ _09869_/Y (NOR4X6_9TSVT)
+   0.2377    3.1221 v _09872_/Y (NAND4X6_9TSVT)
+   0.1086    3.2307 ^ _09903_/Y (NOR4X8_9TSVT)
+   0.1643    3.3950 v _09915_/Y (MXI2X1_9TSVT)
+   0.1998    3.5947 v _09922_/Y (MX3X1_9TSVT)
+   0.1573    3.7521 ^ _09925_/Y (AOI222X2_9TSVT)
+   0.1091    3.8612 v _09926_/Y (NAND3BX2_9TSVT)
+   0.0000    3.8612 v _12906_/D (EDFFQX1_9TSVT)
+             3.8612   data arrival time
+
+  10.0000   10.0000   clock core (rise edge)
+   0.0000   10.0000   clock network delay (ideal)
+  -0.1000    9.9000   clock uncertainty
+   0.0000    9.9000   clock reconvergence pessimism
+             9.9000 ^ _12906_/CK (EDFFQX1_9TSVT)
+  -0.1638    9.7362   library setup time
+             9.7362   data required time
+-------------------------------------------------------------
+             9.7362   data required time
+            -3.8612   data arrival time
+-------------------------------------------------------------
+             5.8750   slack (MET)
+
+
+Startpoint: sample[0] (input port clocked by core)
+Endpoint: _12907_ (rising edge-triggered flip-flop clocked by core)
+Path Group: core
+Path Type: min
+
+    Delay      Time   Description
+-------------------------------------------------------------
+   0.0000    0.0000   clock core (rise edge)
+   0.0000    0.0000   clock network delay (ideal)
+   0.1000    0.1000 v input external delay
+   0.0000    0.1000 v sample[0] (in)
+   0.0000    0.1000 v _12907_/D (EDFFQX1_9TSVT)
+             0.1000   data arrival time
+
+   0.0000    0.0000   clock core (rise edge)
+   0.0000    0.0000   clock network delay (ideal)
+   0.0300    0.0300   clock uncertainty
+   0.0000    0.0300   clock reconvergence pessimism
+             0.0300 ^ _12907_/CK (EDFFQX1_9TSVT)
+  -0.0562   -0.0262   library hold time
+            -0.0262   data required time
+-------------------------------------------------------------
+            -0.0262   data required time
+            -0.1000   data arrival time
+-------------------------------------------------------------
+             0.1262   slack (MET)
+
+
+worst slack 5.8750
+tns 0.0000
+Group                   Internal   Switching     Leakage       Total
+                           Power       Power       Power       Power
+--------------------------------------------------------------------
+Sequential           3.41777e-03 2.81482e-05 9.21717e-05 3.53809e-03  80.6%
+Combinational        6.62481e-04 1.38499e-04 4.95500e-05 8.50531e-04  19.4%
+Macro                0.00000e+00 0.00000e+00 0.00000e+00 0.00000e+00   0.0%
+Pad                  0.00000e+00 0.00000e+00 0.00000e+00 0.00000e+00   0.0%
+--------------------------------------------------------------------
+Total                4.08031e-03 1.66646e-04 1.41731e-04 4.38869e-03 100.0%
+                           93.0%        3.8%        3.2%
