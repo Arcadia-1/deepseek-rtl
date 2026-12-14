@@ -350,6 +350,13 @@ __attribute__((section(".start"),noreturn)) void _start(void){
     linear(l->qa,x,qr,Q,H,FP8,0);
     for(int j=0;j<Q;j++)IO[1]=bits(qr[j]);
     stop(0);
+#elif defined(MOE_PROBE)
+    // Diagnostic only. Input comes from the logits scratch area, and
+    // one raw BF16 result per cycle of the output handshake is exported.
+    for(int j=0;j<H;j++)x[j]=logits[j];
+    moe(&MODEL->layer[0],x,y);
+    for(int j=0;j<H;j++)IO[1]=bits(y[j])>>16;
+    stop(0);
 #endif
     for(int pos=0;pos<plen+gen-1;pos++){
         int next=step(pos,pos+1>=plen);

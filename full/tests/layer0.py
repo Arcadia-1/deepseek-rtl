@@ -1,0 +1,212 @@
+"""First full-width block at BOS via the release ELF and the AXI integration top.
+
+Use byte ranges at their true addresses. Unmapped weight reads cause DECERR.
+The simulator stops at the layer-1 boundary. Compare RAM with independent
+NumPy computations, never injecting the expected hidden state into the DUT.
+"""
+import hashlib
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import numpy as np
+
+ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT/'deploy'))
+from image import header,segments
+from physical import layout
+from run import URL
+from reference import bf,q8,sig,rms
+from vectors import FP8,quantize
+import vectors as v
+from checkpoint import routing
+
+root=ROOT/'build/layer0'
+audit=ROOT/'build/audit'
+hashes=json.loads((ROOT/'tests/layer0-ranges.json').read_text())
+regions={tuple(map(int,key.split('-'))):root/key for key in hashes}
+_,base,_,name,_=list(layout())[2]
+h,t=header(ROOT/'build/headers'/name)
+bos_digest='d1226f4f5eddd940a83c541d8b06ec19cf8c8111d759276710868d6e7ba21242'
+
+def fetch(path,shard,lo,hi,digest):
+    if not path.exists():
+        tmp=path.with_suffix('.part')
+        with tmp.open('wb') as out:
+            for a in range(lo,hi,8<<20):
+                end=min(a+(8<<20),hi)
+                chunk=subprocess.check_output(['curl','-fsSL','--retry','4','--max-time','120',
+                    '--range',f'{a}-{end-1}','--max-filesize',str(max(end-a,1<<20)),URL+shard])
+                if len(chunk)!=end-a:raise ValueError('expected HTTP range')
+                out.write(chunk)
+        if hashlib.sha256(tmp.read_bytes()).hexdigest()!=digest:raise ValueError(tmp.name)
+        tmp.replace(path)
+    if path.stat().st_size!=hi-lo or hashlib.sha256(path.read_bytes()).hexdigest()!=digest:
+        raise ValueError('corrupt local range '+path.name)
+
+def prepare():
+    root.mkdir(exist_ok=True)
+    ram={'tensors.bin':0x4000000,'map.bin':0x5100000,'hash.bin':0x5200000,
+         'prompt.bin':0x5800000,'rope.bin':0x20000000}
+    assert struct.unpack_from('<I',(audit/'prompt.bin').read_bytes(),12)[0]==0
+    for file,addr,data in segments(ROOT/'build/release.elf'):
+        assert (audit/file).read_bytes()==data
+        ram[file]=addr
+    lines=[f'R {addr} ../audit/{file}' for file,addr in ram.items()]
+    _,embed,_,shard,_=list(layout())[1]
+    start,table=header(ROOT/'build/headers'/shard)
+    first=start+table['embed.weight']['data_offsets'][0]
+    fetch(root/'embedding',shard,first,first+10240,bos_digest)
+    lines.append(f"W {embed+first} {root/'embedding'}")
+    for (lo,hi),path in regions.items():
+        fetch(path,name,lo,hi,hashes[path.name])
+        lines.append(f'W {base+lo} {path}')
+    (root/'axi.txt').write_text('\n'.join(lines)+'\n')
+    print('Verified BOS and',len(regions),'layer 0 ranges, bytes',10240+sum(b-a for a,b in regions),flush=True)
+
+def symbols():
+    # Require identical load segments before using a separate, unstripped
+    # symbol table. No fixed linker addresses or debug hooks in the firmware.
+    elf=ROOT/'build/symbols.elf'
+    if list(segments(elf))!=list(segments(ROOT/'build/release.elf')):
+        raise ValueError('symbol ELF differs from release')
+    d=elf.read_bytes()
+    offset=struct.unpack_from('<I',d,32)[0]
+    def section(i):return struct.unpack_from('<10I',d,offset+40*i)
+    found={}
+    for i in range(struct.unpack_from('<H',d,48)[0]):
+        s=section(i)
+        if s[1]!=2:continue
+        strings=section(s[6])[4]
+        for j in range(s[4],s[4]+s[5],s[9]):
+            name,addr,size=struct.unpack_from('<III',d,j)
+            start=strings+name
+            key=d[start:d.index(b'\0',start)].decode()
+            if key in ('residual','pre','x','y'):found[key]=(addr,size)
+    return found
+
+def tensor(key):
+    spec=t['layers.0.'+key]
+    a,b=[h+v for v in spec['data_offsets']]
+    lo,hi=next((start,end) for start,end in regions if start<=a and b<=end)
+    ty=spec['dtype']
+    data=np.memmap(regions[lo,hi],dtype={'BF16':'<u2','F32':'<f4'}.get(ty,'u1'),mode='r',offset=a-lo,shape=tuple(spec['shape']))
+    if ty=='BF16':return (data.astype('<u4')<<16).view('<f4').astype(float)
+    if ty=='F32':return data.astype(float)
+    return data
+
+def linear(name,x):
+    w=tensor(name+'.weight')
+    scale=tensor(name+'.scale').astype(int)-127
+    z=q8(x).reshape(-1,32)
+    out=[]
+    for p in range(0,len(w),512):
+        m=w[p:p+512]
+        block=np.einsum('ijk,jk->ij',FP8[m].reshape(len(m),-1,32),z)
+        out.append(np.ldexp(block,scale[p//32:p//32+len(m)//32].repeat(32,0)).sum(1))
+    return bf(np.concatenate(out))
+
+def norm(key,x):return bf(x*rms(x)*tensor(key+'.weight'))
+def mix(op,x):
+    key='hc_'+op+'_'
+    a=tensor(key+'fn')@x.ravel()*rms(x.ravel())
+    a=a*tensor(key+'scale').repeat([4,4,16])+tensor(key+'base')
+    pre=sig(a[:4])+1e-6
+    post=2*sig(a[4:8])
+    m=a[8:].reshape(4,4)
+    comb=np.exp(m-m.max(axis=1,keepdims=True))
+    comb=comb/comb.sum(1,keepdims=True)+1e-6
+    for i in range(20):
+        if i:comb/=comb.sum(1,keepdims=True)+1e-6
+        comb/=comb.sum(0,keepdims=True)+1e-6
+    return pre,post,comb
+def bos():
+    e=(np.fromfile(root/'embedding','<u2').astype('<u4')<<16).view('<f4').astype(float)
+    res=np.tile(e,(4,1))
+    pre,post,comb=mix('attn',res)
+    x=norm('attn_norm',e)
+    qr=norm('attn.q_norm',linear('attn.wq_a',x))
+    q=linear('attn.wq_b',qr).reshape(64,512)
+    kv=q8(norm('attn.kv_norm',linear('attn.wkv',x)))
+    # At position zero RoPE is identity and the only other softmax term is the sink.
+    score=q@kv/np.sqrt(512)
+    sink=tensor('attn.attn_sink')
+    m=np.maximum(sink,score)
+    a=np.exp(score-m)
+    o=bf(np.outer(bf(a)/(a+np.exp(sink-m)),kv))
+    lo=[]
+    for j,g in enumerate(q8(o).reshape(8,4096)):
+        w=tensor('attn.wo_a.weight')[j*1024:(j+1)*1024]
+        s=tensor('attn.wo_a.scale')[j*32:(j+1)*32].astype(int)-127
+        dot=np.einsum('ijk,jk->ij',FP8[w].reshape(1024,-1,32),g.reshape(-1,32))
+        lo.append(bf(np.ldexp(dot,s.repeat(32,0)).sum(1)))
+    y=linear('attn.wo_b',np.concatenate(lo))
+    res=bf(comb.T@res+post[:,None]*y)
+    x=norm('ffn_norm',bf(pre@res))
+    return x,res
+
+def moe(x,hardware):
+    g=tensor('ffn.gate.weight')
+    raw=np.sqrt(np.logaddexp(0,g@x))
+    b=tensor('ffn.gate.bias')
+    ids=np.argsort(-raw-b,kind='stable')[:6].tolist()+[384]
+    weights=list(1.5*raw[ids[:-1]]/raw[ids[:-1]].sum())+[1.]
+    if hardware:
+        _,_,ids,weights=routing(v.front_scores(x,g),b)
+    print('Fixed-point selection' if hardware else 'Mathematical selection',ids,flush=True)
+    total=np.zeros(5120)
+    for e,alpha in zip(ids,weights):
+        shared=e==384
+        prefix='ffn.shared_experts.' if shared else f'ffn.experts.{e}.'
+        def mat(key):
+            w=tensor(prefix+key+'.weight')
+            s=tensor(prefix+key+'.scale')
+            return w, s.repeat(32,0) if shared else s
+        gate,gm=v.projection(mat('w1'),quantize(x),shared)
+        up,um=v.projection(mat('w3'),quantize(x),shared)
+        if hardware:
+            hidden=v.hidden(gate,up,alpha)
+            total+=v.projection(mat('w2'),hidden,shared)[0]/v.UNIT
+        else:
+            gm=np.minimum(gm,10)
+            hidden=quantize(bf(gm*sig(gm)*np.clip(um,-10,10)*alpha))
+            total+=v.projection(mat('w2'),hidden,shared)[1]
+    return bf(total),ids
+
+def compare(table):
+    def read(key,count):
+        addr,size=table[key]
+        assert size==count*4
+        arr=np.fromfile(root/'state.bin','<f4',count=count,offset=addr).astype(float)
+        assert len(arr)==count and np.isfinite(arr).all()
+        return arr
+    def report(label,actual,expected,limit):
+        error=np.linalg.norm(actual-expected)/np.linalg.norm(expected)
+        print(f'{label} relative L2 {error:.9g}, equal {np.count_nonzero(actual==expected)}/{actual.size}')
+        assert error<limit
+    # Independent path starting at the true embedding. No DUT inputs used here.
+    x,res=bos()
+    y,ids=moe(x,False)
+    pre,post,comb=mix('ffn',res)
+    end=bf(comb.T@res+post[:,None]*y)
+    actual_x=read('x',5120)
+    actual_y=read('y',5120)
+    report('FFN input',actual_x,x,.005)
+    report('FFN output',actual_y,y,.005)
+    report('Next pre',read('pre',4),pre,.001)
+    report('Block output',read('residual',20480).reshape(4,5120),end,.005)
+    # Separate bit-model check isolates the FFN from the attention error.
+    fixed,chosen=moe(actual_x,True)
+    assert sorted(ids)==sorted(chosen)
+    np.testing.assert_array_equal(fixed,actual_y)
+    print('PASS full-width BOS block 0, release ELF, 5120/5120 FFN values match the fixed specification at observed input')
+
+if __name__=='__main__':
+    prepare()
+    table=symbols()
+    (root/'state.bin').unlink(missing_ok=True)
+    subprocess.run([ROOT/'build/axi/Vds_soc_axi',root,'--capture-layer0'],cwd=ROOT.parent,
+                   check=True,env=dict(os.environ,DS_LIMIT='2500000000'))
+    compare(table)

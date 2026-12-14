@@ -1,0 +1,11 @@
+build/venv/bin/python tests/layer0.py
+Verified BOS and 19 layer 0 ranges, bytes 301669848
+AXI cycles=425031963 reads=36441916 writes=3136349 tokens=0 halted=0 status=0 trap=0
+Captured work RAM on entry to layer 1, position 0
+Mathematical selection [250, 165, 104, 71, 215, 31, 384]
+FFN input relative L2 0.000146640641, equal 5106/5120
+FFN output relative L2 0.000407964902, equal 5021/5120
+Next pre relative L2 9.0361618e-06, equal 0/4
+Block output relative L2 0.000468920433, equal 20233/20480
+Fixed-point selection [250, 165, 104, 215, 71, 31, 384]
+PASS full-width BOS block 0, release ELF, 5120/5120 FFN values match the fixed specification at observed input

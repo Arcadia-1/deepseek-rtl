@@ -15,24 +15,26 @@
 
 ## 当前进度
 
-[芯片顶层](full/rtl/ds_soc_axi.sv)已通过 FPGA 逻辑综合，[片上固件](full/fw/main.c)已在 RTL 仿真中运行。缩宽模型已跑完 40 层，真实权重测试覆盖首层查询投影和独立 MoE 引擎。**尚未用约 510 GB 的完整权重生成文本，也未完成芯片物理实现和时序签核。** 数值精度和测试范围见[验证报告](full/reports/README.md)。
+[芯片顶层](full/rtl/ds_soc_axi.sv)已通过 FPGA 逻辑综合，[片上固件](full/fw/main.c)已在 RTL 仿真中运行。使用官方权重和真实 BOS 输入，发布版固件已在 AXI 仿真中执行完整的第 0 层，20,480 个残差元素相对 NumPy 参考的 L2 误差为 0.0469%。缩宽模型另已跑完 40 层。**尚未用约 510 GB 的完整权重生成文本，也未完成芯片物理实现和时序签核。** 数值精度和测试范围见[验证报告](full/reports/README.md)。
 
 [芯片接口与存储器布局](full/hardware.md) · [部署](full/README.md) · [验证数据](full/reports/README.md) · [模型资料](docs/model-research.md) · [MoE 子系统](README-moe.md)
 
 ## 从源码构建
 
-从仓库根目录执行。工具包括 GNU Make、C/C++ 编译器、uv、Verilator 5、Icarus Verilog 和带 ABC 的 Yosys。下面四条命令无需完整权重。最后一条会下载官方元数据和少量张量，需 curl 和支持 HTTP Range 的网络。
+从仓库根目录执行。工具包括 GNU Make、C/C++ 编译器、uv、Verilator 5、Icarus Verilog 和带 ABC 的 Yosys。以下命令无需完整权重。最后两条会下载官方元数据和选定权重，需 curl 和支持 HTTP Range 的网络。
 
 ```sh
 make -C full env
 make -C full chip
 make -C full smoke index-test
 make -C full boot-test
+make -C full layer0
 ```
 
-- `chip` 编译全宽固件，运行 lint、AXI 定向测试和有界形式验证，再用 [Yosys 脚本](full/axi.ys) 综合。输出在 `full/build/release.elf` 和 `full/build/soc_axi_xc7.v`。可查看[预构建文件](full/prebuilt/)。
+- `chip` 编译全宽固件，运行 lint、稠密引擎与 CPU 缓存测试、AXI 定向测试和有界形式验证，再用 [Yosys 脚本](full/axi.ys) 综合。输出在 `full/build/release.elf` 和 `full/build/soc_axi_xc7.v`。可查看[预构建文件](full/prebuilt/)。
 - `smoke` 在随机反压下用独立 NumPy 计算检查 128 个词表分数和两个生成 ID。测试数据只在 [tests](full/tests/) 产生。发布入口遇到缺失或损坏的检查点会报错。
 - `boot-test` 先检查真实 BOS 嵌入和第一层查询投影，再用发布固件验证缺失矩阵的错误处理。独立的全宽 MoE 验证可用 `make checkpoint PYTHON=full/build/venv/bin/python`。
+- `layer0` 用约 302 MB 官方数据检查全宽第 0 层。另可用 `make -C full axi-moe` 检查全宽专家 DMA 和计算通路。详见[运行说明](full/README.md)。
 - 根目录 `Makefile` 只构建独立 MoE 核心。整机的构建、运行与验证使用 `full/Makefile`。
 
 ## 接入完整权重

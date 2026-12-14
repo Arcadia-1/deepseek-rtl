@@ -59,7 +59,10 @@ static unsigned rnd(){
     x^=x<<13;x^=x>>17;return x^=x<<5;
 }
 int main(int argc,char **argv)try{
-    if(argc!=2)return 2;
+    // Optional test-only stop at the next layer boundary. The write-through
+    // RAM contains the architectural data, with no access to DUT internals.
+    bool snapshot=argc==3 && std::string(argv[2])=="--capture-layer0";
+    if(argc!=2 && !snapshot)return 2;
     load(argv[1]);
     Vds_soc_axi t;
     t.clk=0;t.resetn=0;t.m_axi_rvalid=0;t.m_axi_bvalid=0;
@@ -71,6 +74,7 @@ int main(int argc,char **argv)try{
     uint64_t weight_reads=0;
     uint64_t limit=std::getenv("DS_LIMIT")?strtoull(std::getenv("DS_LIMIT"),nullptr,10):UINT64_MAX;
     for(;n<limit && !t.halted && !t.trap;n++){
+        if(snapshot && t.progress==1)break;
         unsigned v=rnd();
         t.resetn=n>=6;
         t.token_ready=(v&1)!=0;
@@ -117,6 +121,19 @@ int main(int argc,char **argv)try{
     std::cerr<<"AXI cycles="<<n<<" reads="<<reads<<" writes="<<writes<<" tokens="<<tokens
              <<" halted="<<int(t.halted)<<" status="<<t.status<<" trap="<<int(t.trap)<<"\n";
     bool ok=t.halted && !t.status && !t.trap && tokens;
+    if(snapshot){
+        ok=t.progress==1 && !t.trap && !t.halted && !t.status && !tokens;
+        if(ok){
+            std::ofstream out(std::string(argv[1])+"/state.bin",std::ios::binary);
+            for(auto &page:pages)if(page.first<(1ULL<<14)){
+                out.seekp(page.first<<12);
+                out.write(reinterpret_cast<const char*>(page.second.data()),4096);
+            }
+            out.close();
+            if(!out)throw std::runtime_error("cannot write snapshot");
+            std::cerr<<"Captured work RAM on entry to layer 1, position 0\n";
+        }
+    }
     t.final();
     for(auto &w:weights)munmap(const_cast<unsigned char*>(w.second.p),w.second.size);
     return ok?0:1;

@@ -6,7 +6,7 @@ AXI = build/axi/Vds_soc_axi
 VL = -Wno-TIMESCALEMOD -Wno-PINMISSING -Wno-DECLFILENAME
 .PHONY: all env lint smoke synth chip axi-synth bridge-test audit probe axi-probe index-test tp-test boot-test
 all: chip index-test smoke synth
-chip: lint build/release.elf bridge-test bridge-proof axi-synth
+chip: lint build/release.elf cache-test dense-test bridge-test bridge-proof axi-synth
 .PHONY: bridge-proof
 bridge-proof: | build
 	yosys -ql build/axi-proof.log tests/axi_contract.ys
@@ -19,6 +19,7 @@ env: | build
 lint: | build
 	$(PYTHON) deploy/physical.py --check
 	verilator --lint-only $(VL) --top-module ds_soc_axi $(RTL)
+	verilator --lint-only -Wall --top-module ds_cpu_cache rtl/ds_cpu_cache.sv
 	verilator --lint-only -Wall --top-module ds_dense rtl/ds_dense.sv
 	verilator --lint-only -Wall --top-module ds_stream_dma rtl/ds_stream_dma.sv
 	verilator --lint-only -Wall --top-module ds_axi_bridge rtl/ds_axi_bridge.sv rtl/ds_weight_map.sv
@@ -54,3 +55,18 @@ index-test: | build
 	build/index-test
 tp-test: probe
 	$(PYTHON) tests/tp_test.py
+
+.PHONY: dense-test cache-test
+build/dense/Vds_dense: rtl/ds_dense.sv tests/dense.cpp | build
+	verilator -Wall --cc --exe --build -j 4 -O3 --top-module ds_dense -Mdir build/dense rtl/ds_dense.sv "$(CURDIR)/tests/dense.cpp" >build/dense-cc.log 2>&1 || { tail -40 build/dense-cc.log; exit 1; }
+dense-test: build/dense/Vds_dense
+	$<
+cache-test: | build
+	iverilog -g2012 -s cpu_cache_test -o build/cache rtl/ds_cpu_cache.sv tests/cpu_cache.sv
+	vvp build/cache
+
+.PHONY: axi-moe layer0
+axi-moe: $(AXI) build/moe-probe.elf audit
+	$(PYTHON) tests/axi_moe.py
+layer0: $(AXI) build/symbols.elf audit
+	$(PYTHON) tests/layer0.py

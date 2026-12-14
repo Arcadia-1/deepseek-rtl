@@ -13,7 +13,8 @@ module ds_soc(
     output reg halted, output reg [31:0] status,
     output reg [31:0] progress, output wire trap
 );
-    wire v,ack;
+    wire v,ack,look_read,mem_ack;
+    wire [31:0] look_addr, mem_data;
     wire [31:0] a,d,r;
     wire [3:0] st;
     picorv32 #(.PROGADDR_RESET(32'h10000),.STACKADDR(32'h03fffff0),
@@ -21,12 +22,17 @@ module ds_soc(
         .ENABLE_COUNTERS64(0),.REGS_INIT_ZERO(1)) cpu(
         .clk(clk),.resetn(resetn),.trap(trap),.mem_valid(v),.mem_ready(ack),
         .mem_addr(a),.mem_wdata(d),.mem_wstrb(st),.mem_rdata(r),
+        .mem_la_read(look_read),.mem_la_addr(look_addr),
         .irq(32'b0),.pcpi_wr(1'b0),.pcpi_rd(32'b0),.pcpi_wait(1'b0),.pcpi_ready(1'b0));
     wire io=v && a[31:30]==2'b01;
     wire [5:0] port=a[7:2];
     wire wr=io && (|st);
     wire rd=io && !(|st);
-    assign ram_valid=v && a[31:30]==0;
+    ds_cpu_cache cache(.clk(clk),.resetn(resetn),
+        .look_read(look_read),.look_index(look_addr[13:2]),
+        .cpu_valid(v && a[31:30]==0),.physical_word(ram_addr[34:2]),
+        .strb(st),.wdata(d),.cpu_ready(mem_ack),.cpu_data(mem_data),
+        .ram_valid(ram_valid),.ram_ready(ram_ready),.ram_rdata(ram_rdata));
     // 256 MiB CPU aperture for the per-source compressed KV and index-key cache.
     reg [6:0] bank;
     assign ram_addr=a[31:28]==4'h1 ? {bank,a[27:0]} : {3'd0,a}; assign ram_wdata=d; assign ram_strb=st;
@@ -54,7 +60,7 @@ module ds_soc(
         .start(wr && port==5 && free_bus),.x(d[15:0]),.fmt(fmt),
         .weights(base[0]),.scales(base[1]),.nrows(n),.width_k(k),
         .busy(dbusy),.request(dreq),.address(da),.read_bytes(dbytes),.ready(weight_ready),
-        .data(weight_data[31:0]),.valid(dvalid),.consume(rd && port==8),
+        .data(weight_data),.valid(dvalid),.consume(rd && port==8),
         .result(dense_result),.fault(dfault));
 
     wire msend, mready, req, oval, cre;
@@ -90,13 +96,17 @@ module ds_soc(
             default: io_ready=free_bus;
         endcase
     end
-    assign ack=(io && io_ready) || (scalar && weight_ready) || (ram_valid && ram_ready);
-    assign r=a[31] ? weight_data[31:0] : !io ? ram_rdata :
+    assign ack=(io && io_ready) || (scalar && weight_ready) || mem_ack;
+    assign r=a[31] ? weight_data[31:0] : !io ? mem_data :
         port==8 ? dense_result : port==12 ? {alpha,7'b0,eid} :
         port==14 ? {16'd0,obf} : {26'd0,dfault,err};
     always @(posedge clk) begin
         if(!resetn) begin
             halted<=0; status<=0; progress<=0; is_shared<=0; page<=0; head_word<=0; host_scale<=0; bank<=0;
+        end else if(dfault && !dbusy) begin
+            // A rejected shape issues no memory access and no row response.
+            // Terminate even if the driver is waiting for that first row.
+            halted<=1; status<=32'h120;
         end else begin
             if(rd && port==12 && req) is_shared<=eid==384;
             if(wr && ack) case(port)

@@ -677,6 +677,6 @@ SAT proof finished - no model found: SUCCESS!
                  \____ $$$|__/|________/|__/|_______/|__/
                        \__/                              
 
-End of script. Logfile hash: d74f67280d, time: 2.05s, user: 1.97s, system: 0.08s, MEM: 492.11 MB peak
+End of script. Logfile hash: d74f67280d, time: 2.41s, user: 2.20s, system: 0.12s, MEM: 443.34 MB peak
 Yosys 0.65 (git sha1 aec814bdf3071f7e0fd0fbe43f7f711e99d01e24, clang++ 21.0.0 -fPIC -O3)
 Time spent: 98% 1x sat (2 sec), 0% 6x opt_clean (0 sec), ...

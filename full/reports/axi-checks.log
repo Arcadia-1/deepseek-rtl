@@ -1,63 +1,120 @@
 build/venv/bin/python deploy/physical.py --check
-PASS 48 shards, RAM below 0x800000000, exclusive end 0x7ed00f6df0
-verilator --lint-only -Wno-TIMESCALEMOD -Wno-PINMISSING -Wno-DECLFILENAME --top-module ds_soc_axi vendor/picorv32.v rtl/ds_axi_bridge.sv rtl/ds_dense.sv rtl/ds_soc.sv rtl/ds_soc_axi.sv rtl/ds_stream_dma.sv rtl/ds_weight_map.sv ../rtl/ds_bf_round.sv ../rtl/ds_chip.sv ../rtl/ds_dot8.sv ../rtl/ds_moe.sv ../rtl/ds_quant.sv ../rtl/ds_swiglu.sv
-- V e r i l a t i o n   R e p o r t: Verilator 5.048 2026-04-26 rev vUNKNOWN-built20260426
-- Verilator: Built from 1.590 MB sources in 21 modules, into 0.804 MB in 3 C++ files needing 0.000 MB
-- Verilator: Walltime 0.082 s (elab=0.015, cvt=0.044, bld=0.000); cpu 0.065 s on 1 threads; allocated 28.328 MB
-verilator --lint-only -Wall --top-module ds_dense rtl/ds_dense.sv
-- V e r i l a t i o n   R e p o r t: Verilator 5.048 2026-04-26 rev vUNKNOWN-built20260426
-- Verilator: Built from 0.036 MB sources in 2 modules, into 0.050 MB in 3 C++ files needing 0.000 MB
-- Verilator: Walltime 0.006 s (elab=0.001, cvt=0.003, bld=0.000); cpu 0.006 s on 1 threads; allocated 10.578 MB
-verilator --lint-only -Wall --top-module ds_stream_dma rtl/ds_stream_dma.sv
-- V e r i l a t i o n   R e p o r t: Verilator 5.048 2026-04-26 rev vUNKNOWN-built20260426
-- Verilator: Built from 0.035 MB sources in 2 modules, into 0.035 MB in 3 C++ files needing 0.000 MB
-- Verilator: Walltime 0.004 s (elab=0.000, cvt=0.002, bld=0.000); cpu 0.004 s on 1 threads; allocated 9.984 MB
-verilator --lint-only -Wall --top-module ds_axi_bridge rtl/ds_axi_bridge.sv rtl/ds_weight_map.sv
-- V e r i l a t i o n   R e p o r t: Verilator 5.048 2026-04-26 rev vUNKNOWN-built20260426
-- Verilator: Built from 0.058 MB sources in 3 modules, into 0.081 MB in 3 C++ files needing 0.000 MB
-- Verilator: Walltime 0.006 s (elab=0.001, cvt=0.003, bld=0.000); cpu 0.006 s on 1 threads; allocated 11.453 MB
+iverilog -g2012 -s cpu_cache_test -o build/cache rtl/ds_cpu_cache.sv tests/cpu_cache.sv
+verilator -Wall --cc --exe --build -j 4 -O3 --top-module ds_dense -Mdir build/dense rtl/ds_dense.sv "<full>/tests/dense.cpp" >build/dense-cc.log 2>&1 || { tail -40 build/dense-cc.log; exit 1; }
+vvp build/cache
+PASS CPU cache hits, cold/warm reset, 35-bit aliases, wrong look-ahead, write-through, partial stores
+tests/cpu_cache.sv:63: $finish called at 82490 (1s)
 iverilog -g2012 -s axi_bridge_test -o build/bridge rtl/ds_axi_bridge.sv rtl/ds_weight_map.sv tests/axi_bridge.sv
+PASS 48 shards, RAM below 0x800000000, exclusive end 0x7ed00f6df0
+verilator --lint-only -Wno-TIMESCALEMOD -Wno-PINMISSING -Wno-DECLFILENAME --top-module ds_soc_axi vendor/picorv32.v rtl/ds_axi_bridge.sv rtl/ds_cpu_cache.sv rtl/ds_dense.sv rtl/ds_soc.sv rtl/ds_soc_axi.sv rtl/ds_stream_dma.sv rtl/ds_weight_map.sv ../rtl/ds_bf_round.sv ../rtl/ds_chip.sv ../rtl/ds_dot8.sv ../rtl/ds_moe.sv ../rtl/ds_quant.sv ../rtl/ds_swiglu.sv
 vvp build/bridge
 PASS AXI4-Lite offsets=8 page split EOF arbitration writes=30 AW/W stalls RRESP BRESP address faults reset
 tests/axi_bridge.sv:109: $finish called at 4220000 (1ps)
 yosys -ql build/axi-proof.log tests/axi_contract.ys
+- V e r i l a t i o n   R e p o r t: Verilator 5.048 2026-04-26 rev vUNKNOWN-built20260426
+- Verilator: Built from 1.750 MB sources in 22 modules, into 0.945 MB in 4 C++ files needing 0.000 MB
+- Verilator: Walltime 0.102 s (elab=0.012, cvt=0.070, bld=0.000); cpu 0.086 s on 1 threads; allocated 30.141 MB
+verilator --lint-only -Wall --top-module ds_cpu_cache rtl/ds_cpu_cache.sv
+- V e r i l a t i o n   R e p o r t: Verilator 5.048 2026-04-26 rev vUNKNOWN-built20260426
+- Verilator: Built from 0.034 MB sources in 2 modules, into 0.022 MB in 3 C++ files needing 0.000 MB
+- Verilator: Walltime 0.005 s (elab=0.001, cvt=0.002, bld=0.000); cpu 0.004 s on 1 threads; allocated 9.844 MB
+verilator --lint-only -Wall --top-module ds_dense rtl/ds_dense.sv
+- V e r i l a t i o n   R e p o r t: Verilator 5.048 2026-04-26 rev vUNKNOWN-built20260426
+- Verilator: Built from 0.038 MB sources in 2 modules, into 0.169 MB in 3 C++ files needing 0.000 MB
+- Verilator: Walltime 0.019 s (elab=0.002, cvt=0.013, bld=0.000); cpu 0.016 s on 1 threads; allocated 12.984 MB
+verilator --lint-only -Wall --top-module ds_stream_dma rtl/ds_stream_dma.sv
+- V e r i l a t i o n   R e p o r t: Verilator 5.048 2026-04-26 rev vUNKNOWN-built20260426
+- Verilator: Built from 0.036 MB sources in 2 modules, into 0.042 MB in 3 C++ files needing 0.000 MB
+- Verilator: Walltime 0.008 s (elab=0.001, cvt=0.004, bld=0.000); cpu 0.006 s on 1 threads; allocated 10.312 MB
+verilator --lint-only -Wall --top-module ds_axi_bridge rtl/ds_axi_bridge.sv rtl/ds_weight_map.sv
+- V e r i l a t i o n   R e p o r t: Verilator 5.048 2026-04-26 rev vUNKNOWN-built20260426
+- Verilator: Built from 0.058 MB sources in 3 modules, into 0.081 MB in 3 C++ files needing 0.000 MB
+- Verilator: Walltime 0.014 s (elab=0.001, cvt=0.007, bld=0.000); cpu 0.010 s on 1 threads; allocated 11.547 MB
+cd .. && yosys -ql full/build/axi-synthesis.log full/axi.ys >full/build/axi-errors.log 2>&1 || { tail -30 build/axi-synthesis.log; exit 1; }
+cd .. && yosys -ql full/build/synthesis.log full/scripts.ys >full/build/synth-errors.log 2>&1 || { tail -30 build/synthesis.log; exit 1; }
 grep 'SAT proof finished' build/axi-proof.log
 SAT proof finished - no model found: SUCCESS!
-cd .. && yosys -ql full/build/axi-synthesis.log full/axi.ys >full/build/axi-errors.log 2>&1 || { tail -30 build/axi-synthesis.log; exit 1; }
+verilator --cc --exe --build -j 4 -O3 -Wno-TIMESCALEMOD -Wno-PINMISSING -Wno-DECLFILENAME --top-module ds_soc -Mdir build/obj vendor/picorv32.v rtl/ds_axi_bridge.sv rtl/ds_cpu_cache.sv rtl/ds_dense.sv rtl/ds_soc.sv rtl/ds_soc_axi.sv rtl/ds_stream_dma.sv rtl/ds_weight_map.sv ../rtl/ds_bf_round.sv ../rtl/ds_chip.sv ../rtl/ds_dot8.sv ../rtl/ds_moe.sv ../rtl/ds_quant.sv ../rtl/ds_swiglu.sv "<full>/sim/ram.cpp" >build/cc.log 2>&1 || { tail -40 build/cc.log; exit 1; }
+PYTHON=build/venv/bin/python sh fw/compile.sh small
+build/dense/Vds_dense
+PASS dense: 15 arithmetic + 6 rejection cases, FP32/BF16/FP8, K=32..32768, 32-row scale reuse, stalls, nonfinite faults
+build/venv/bin/python tests/fixture.py
+40 layers, 47363 descriptors, token map 64 -> 64 prompt [3, 5]
+cd .. && DS_LOGITS=64 DS_STALL=1 DS_LIMIT=1200000000 full/build/obj/Vds_soc full/build/small >full/build/tokens.log 2>full/build/small.log || { tail -20 full/build/small.log; exit 1; }
+cat build/stat.txt
+
+18. Printing statistics.
+
+=== ds_soc ===
+
+        +----------Local Count, excluding submodules.
+        | 
+    13324 wires
+    80622 wire bits
+      775 public wires
+    14915 public wire bits
+       20 ports
+      325 port bits
+    28844 cells
+       14   $scopeinfo
+     1672   CARRY4
+       26   DSP48E1
+     5539   FDRE
+       49   FDSE
+     1657   INV
+       51   LUT1
+     5453   LUT2
+     7138   LUT3
+     1269   LUT4
+     1670   LUT5
+     3841   LUT6
+      305   MUXF7
+       88   MUXF8
+       24   RAM32M
+        1   RAMB18E1
+       47   RAMB36E1
+
+   Estimated number of LCs:      13918
+
 cat build/axi-stat.txt
 
-20. Printing statistics.
+21. Printing statistics.
 
 === ds_soc_axi ===
 
         +----------Local Count, excluding submodules.
         | 
-    10064 wires
-    63227 wire bits
-      707 public wires
-    12984 public wire bits
+    13384 wires
+    82224 wire bits
+      846 public wires
+    16179 public wire bits
        28 ports
       338 port bits
-    21613 cells
-       16   $scopeinfo
-     1265   CARRY4
-       18   DSP48E1
-     3807   FDRE
-       48   FDSE
-     1533   INV
-       42   LUT1
-     4216   LUT2
-     4463   LUT3
-     1010   LUT4
-     1292   LUT5
-     3428   LUT6
-      327   MUXF7
-       83   MUXF8
+    29562 cells
+       17   $scopeinfo
+     1683   CARRY4
+       25   DSP48E1
+     5761   FDRE
+       49   FDSE
+     1650   INV
+       59   LUT1
+     5465   LUT2
+     7146   LUT3
+     1278   LUT4
+     1702   LUT5
+     4283   LUT6
+      298   MUXF7
+       74   MUXF8
        24   RAM32M
-       41   RAMB36E1
+        1   RAMB18E1
+       47   RAMB36E1
 
-   Estimated number of LCs:      10193
+   Estimated number of LCs:      14409
 
+build/venv/bin/python tests/check.py
+Mathematical MoE, greedy [38, 42] relative L2 [0.0028329  0.05861898]
+Hardware MoE spec, greedy [38, 42] RTL [38, 42] relative L2 [2.74765588e-08 2.76781287e-08]
+PASS 40 layers x 3 positions, stalled buses, random reduced weights, 128 logits
 build/venv/bin/python deploy/run.py audit --root build
 + make PYTHON=<full>/build/venv/bin/python build/release.elf
 make[1]: `build/release.elf' is up to date.
@@ -70,9 +127,29 @@ embed.weight 10240 d1226f4f5eddd940a83c541d8b06ec19cf8c8111d759276710868d6e7ba21
 layers.0.attn_norm.weight 10240 13b97924715cab3c2689fcb87bf787154154a2713e4db13d56d93fc9b393739c
 layers.0.attn.wq_a.weight 6553600 6d7fa547f6dccd83bb8e009d20c38d2fb29d3e2244e8296bf198f9c1cc91c4ad
 layers.0.attn.wq_a.scale 6400 38560efaffe5b411a7f262bb4962de716b1b4af6c040d53f22de3e58df4fc8d8
-AXI cycles=52545130 reads=10250629 writes=151590 tokens=11520 halted=1 status=0 trap=0
+AXI cycles=15586908 reads=852897 writes=151590 tokens=11520 halted=1 status=0 trap=0
 PASS BOS -> RMSNorm -> dynamic E4M3 -> 1280x5120 wq_a rms_relative_l2= 0.0002289792464580387 quantized_mismatches= 0 projection_relative_l2= 0.0 FP32_equal= 1280
 build/venv/bin/python tests/release_boot.py
 DECERR address=35831894416 weight_reads=5120
-AXI cycles=35080851 reads=5346000 writes=189547 tokens=0 halted=1 status=771 trap=0
+AXI cycles=17664321 reads=69332 writes=189547 tokens=0 halted=1 status=771 trap=0
 PASS release ELF reads all 5120 BOS operands; first missing HC tensor triggers AXI DECERR and status 0x303, no token
+build/venv/bin/python tests/probe.py
+embed.weight 10240 d1226f4f5eddd940a83c541d8b06ec19cf8c8111d759276710868d6e7ba21242
+layers.0.attn_norm.weight 10240 13b97924715cab3c2689fcb87bf787154154a2713e4db13d56d93fc9b393739c
+layers.0.attn.wq_a.weight 6553600 6d7fa547f6dccd83bb8e009d20c38d2fb29d3e2244e8296bf198f9c1cc91c4ad
+layers.0.attn.wq_a.scale 6400 38560efaffe5b411a7f262bb4962de716b1b4af6c040d53f22de3e58df4fc8d8
+pos=0 layer=0 cycles=6 reads=0
+cycles=12179545 reads=835840 layers=1 tokens=11520 halt=1 status=0 trap=0
+PASS BOS -> RMSNorm -> dynamic E4M3 -> 1280x5120 wq_a rms_relative_l2= 0.0002289792464580387 quantized_mismatches= 0 projection_relative_l2= 0.0 FP32_equal= 1280
+cc -O2 -std=c11 -fno-builtin tests/index.c -o build/index-test
+build/index-test
+PASS input=1048576 k=512 test=0
+PASS input=1048576 k=512 test=1
+PASS input=1048576 k=512 test=2
+PASS input=131072 k=2048 test=0
+PASS input=131072 k=2048 test=1
+PASS input=131072 k=2048 test=2
+build/venv/bin/python tests/axi_moe.py
+Verified 44 official layer 0 tensors. Synthetic BF16 input.
+AXI cycles=99204732 reads=19168334 writes=24333 tokens=5120 halted=1 status=0 trap=0
+PASS AXI MoE, 5120 outputs matched standalone hardware, BF16 SHA256 15dfa6560a33e007f238ec01f996abb1b31bc95c547891938f17911781405f69

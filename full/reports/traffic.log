@@ -1,0 +1,10 @@
+Mandatory subset only. No scales, gate, index, Engram, compression, CPU or prompt prefill.
+AXI reads                           490191c           packed
+FP8 attention                 5,064,622,080      633,077,760
+FP32 hyper-connections           39,321,600       19,660,800
+BF16 vocabulary head            661,913,600      165,478,400
+FP4 routed experts            1,061,683,200      530,841,600
+FP8 shared expert               176,947,200      176,947,200
+total reads                   7,004,487,680    1,526,005,760
+minimum clocks               28,017,950,720    6,104,023,040
+At a hypothetical 100 MHz: at least 280.180 s vs 61.040 s per decode step.

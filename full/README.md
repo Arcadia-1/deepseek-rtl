@@ -4,7 +4,7 @@
 
 版本固定为 [deepseek-ai/DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/tree/1589ebaad349c28fa53ee02584ff0b48c1728522)，提交 `1589ebaad349c28fa53ee02584ff0b48c1728522`。工程提供两个独立入口。需要在服务器上实际对话时用 GPU 入口。需要观察指令、外存、专家调度以及逐周期行为时用 RTL 入口。GPU 程序使用官方推理实现，运行时不经过 Verilator。两个入口均不调用在线推理 API。
 
-**实测边界**　本机只有 16 GiB 统一内存，没有 CUDA，磁盘容不下全量权重。已经编译全尺寸固件、映射 SoC、核对 48 个分片头、用真实数据验证部分计算、用缩宽数据跑 40 层闭环。全量权重的文本生成、完整 GPU 转换、长上下文质量和实际吞吐仍待目标服务器实测。缩宽测试不代表发布模型的回答。
+**实测边界**　本机只有 16 GiB 统一内存，没有 CUDA，磁盘容不下全量权重。已经编译全尺寸固件、映射 SoC、核对 48 个分片头、用真实 BOS 和权重执行全宽第 0 层、用缩宽数据跑 40 层闭环。全量权重的文本生成、完整 GPU 转换、长上下文质量和实际吞吐仍待目标服务器实测。缩宽测试不代表发布模型的回答。
 
 ## 1　GPU 服务器直接对话
 
@@ -40,7 +40,7 @@ build/venv/bin/python deploy/run.py rtl --root /data/ds1214 --prompt '你好' --
 - `make all` 离线编译发布版 RV32IM ELF，运行缩宽的 40 层回归、原生索引测试和 XC7 综合。`make probe` 只需要元数据和少量权重，约 31 MB 下载，验证真实首层查询投影。已有 Python 环境可设置 `make PYTHON=/absolute/path/to/python ...`，依赖见 [requirements.txt](requirements.txt)。
 - 最后一条使用全量原始权重，需先执行 `fetch` 或添加 `--prepare`。RTL 入口直接只读映射原始文件，不需要 TP8 副本。每次启动校验原始文件 SHA-256，需要顺序读取约 510 GB。它不会在缺文件时切换到缩宽测试。
 - 模型层数 40，H=5,120，F=2,304，词表 129,280。一次处理一条纯文本序列，贪心生成，支持 EOS，提示和生成总长的地址上限为 1,048,576。分词、控制符编码、准备词表映射和 RoPE 表、加载存储器与解码在主机执行。计算和生成循环由片上 PicoRV32 执行 RV32IM 固件，配合专用投影和 MoE 电路。RTL 没有图像编码器、工具执行器或 DSpark 加速。
-- **这是逐周期功能原型**。单路稠密阵列、软件浮点和多周期处理器的代价很高。单个位置仅 40 层专家就需要至少 1,238,630,400 个权重传输周期，另有注意力、控制、分词后的提示预填充和输出投影。首个大模型回放宜用极短提示、`--new 1`。运行中标准错误显示位置与层进度。可设 `DS_VERBOSE=1` 打印每层进度，`DS_LIMIT` 设仿真周期上限，触顶视为失败。
+- **这是逐周期功能原型**。稠密投影每次处理 8 个 FP8、4 个 BF16 或 2 个 FP32 权重。40 层文本解码每步仅主要权重就需至少 1,526,005,760 次 AXI 读取。还需计入比例、门控、Engram、稀疏索引、标量计算和提示预填充。运行 `python3 deploy/traffic.py --mhz 100` 可复核读取下限。首个大模型回放宜用极短提示、`--new 1`。运行中标准错误显示位置与层进度。可设 `DS_VERBOSE=1` 打印每层进度，`DS_LIMIT` 设仿真周期上限，触顶视为失败。
 - 单独生成外存布局可用 `build/venv/bin/python deploy/image.py --raw /data/ds1214/raw --out build/image --prompt 你好 --new 1`，随后从工程根目录执行 `full/build/obj/Vds_soc full/build/image`。若只需文件头审计，执行 `make audit`。审计模式不会生成可运行的 memory.txt。
 
 ## 3　生成芯片加载清单和 AXI 仿真
@@ -56,7 +56,20 @@ build/venv/bin/python deploy/run.py axi --root /data/ds1214 --prompt '你好' --
 
 最后两条分别是生成部署镜像和从头运行逐周期 AXI 仿真，可按需选用。它们都要求 `/data/ds1214/raw/` 的 48 个原始分片及配套文件，均校验 SHA-256。需要下载时添加 `--prepare`。`image` 生成 `/data/ds1214/image/axi.json` 和 RAM 初始化数据，不会复制权重或覆盖原有镜像目录。物理加载方式见[硬件说明](hardware.md)。`axi` 使用临时镜像，模拟原始物理地址，环境变量 `DS_LIMIT` 可设置最大周期数。也可从仓库根目录用 `full/build/axi/Vds_soc_axi /data/ds1214/image` 运行已经生成的镜像，先用 `make -C full build/axi/Vds_soc_axi` 构建仿真器。仿真器读取同目录的 `axi.txt`，双端口版本读取 `memory.txt`。
 
-## 4　工程来源
+## 4　复现实权重验证
+
+在 `full/` 下运行以下命令。需要已安装的 RTL 环境和支持 HTTP Range 的网络，之后复用经过哈希校验的本地缓存。
+
+```sh
+make layer0
+make axi-moe
+```
+
+- `layer0` 下载约 302 MB 的选定字节以及模型元数据，编译并加载完整宽度的 `release.elf`。AXI 存储器将字节放在真实分片地址。仿真器在进度端口显示进入第 1 层时截取工作 RAM。另行编译一个带符号的 ELF，仅在装载段与发布版逐字节一致时使用它定位变量。测试对照第 0 层的 FFN 输入、输出、残差和下一组 pre 系数。完整的权重请求仍由芯片发出，未映射的读取会触发总线错误。
+- `axi-moe` 使用与根目录 `make checkpoint` 一致的合成输入、真实权重和输出基准，首次需约 152 MB。诊断固件通过 MMIO 运行整个 MoE 路径，验证门控、DMA 和 7 个专家。测试缓存放在仓库根目录的 `build/`。
+- 两个测试分别覆盖真实 BOS 的首个完整块和另一组输入的全宽 MoE。测试所需的局部权重不能用来做全量推理。详细结果见[验证记录](reports/README.md)。
+
+## 5　工程来源
 
 官方代码见 [vendor/deepseek](vendor/deepseek/)，保留 [DeepSeek MIT 许可](vendor/deepseek/LICENSE)，来自上述固定提交的 inference 目录及 encoding/encoding.py。配套代码优先遵循 1214 的模型配置和推理实现。权重文件不在压缩包中。
 
