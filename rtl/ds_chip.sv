@@ -93,6 +93,7 @@ module ds_chip #(
     wire [12:0] next_col = col + (Wide ? 13'd4 : 13'd1);
     wire [12:0] read_col = load_x ? col : first_col ? 13'd0 : next_col;
     localparam integer GateAddr = $clog2(5120/GateLanes);
+    wire [30*GateLanes-1:0] gate_wd = {GateLanes{q}};
     ds_sram_sp #(
         .Width(30*GateLanes),
         .WordBits(30),
@@ -102,7 +103,7 @@ module ds_chip #(
         .en (rst_n && (load_x || first_col || (load_w && !gate_end))),
         .mask(load_x ? (GateLanes'(1) << (Wide ? read_col[1:0] : 2'd0)) : GateLanes'(0)),
         .addr(GateAddr'(read_col >> (Wide ? 2 : 0))),
-        .wd ({GateLanes{q}}),
+        .wd (gate_wd),
         .rd (x_operand)
     );
     wire [71:0] qword;
