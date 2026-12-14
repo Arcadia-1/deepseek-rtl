@@ -1,7 +1,9 @@
 // Firmware-driven token-to-token SoC. Both buses complete when valid && ready.
-// ram is 32-bit little-endian with byte strobes. weights is a 64-bit unaligned
+// RAM stores are 32-bit with byte strobes. AXI reads return aligned 64-bit
+// lines. Weights use an unaligned 64-bit or 256-bit
 // read port, address = {safetensors shard ordinal [7:0], byte offset [39:0]}.
 module ds_soc #(
+    parameter bit Line64 = 0,
     parameter integer CacheBits  = ds_pkg::CacheIndexBits,
     parameter integer DenseLanes = ds_pkg::DenseLanes
 ) (
@@ -12,7 +14,7 @@ module ds_soc #(
     output logic [34:0] ram_addr,
     output logic [31:0] ram_wdata,
     output logic [3:0] ram_strb,
-    input logic [31:0] ram_rdata,
+    input logic [(Line64 ? 64 : 32)-1:0] ram_rdata,
     output logic weight_valid,
     input logic weight_ready,
     output logic [5:0] weight_bytes,
@@ -35,6 +37,7 @@ module ds_soc #(
         .PROGADDR_RESET(32'h10000),
         .STACKADDR(32'h03fffff0),
         .ENABLE_FAST_MUL(1),
+        .COMPRESSED_ISA(1),
         .ENABLE_DIV(1),
         .BARREL_SHIFTER(1),
         .ENABLE_COUNTERS(0),
@@ -63,32 +66,49 @@ module ds_soc #(
     // command is owned by the bridge and can still drain independently.
     wire reject = dfault && !dbusy;
     wire active = rst_n && !halted && !trap && !reject;
-    wire io = active && cpu_valid && cpu_addr[31:30] == 2'b01;
+    localparam bit Wide = DenseLanes == 32;
+    localparam integer ScaleBits = Wide ? 16 : 8;
+    wire stores_empty, cache_valid, cache_ready;
+    logic [6:0] bank;
+    wire [34:0] physical = cpu_addr[31:28] == 4'h1 ? {bank, cpu_addr[27:0]} : {3'd0, cpu_addr};
+    // MMIO (including bank changes, DMA launch, token and stop) is a fence.
+    wire io = active && stores_empty && cpu_valid && cpu_addr[31:30] == 2'b01;
     wire [5:0] port = cpu_addr[7:2];
     wire wr = io && (|cpu_strb);
     wire rd = io && !(|cpu_strb);
     ds_cpu_cache #(
-        .IndexBits(CacheBits)
+        .IndexBits(CacheBits), .Line64(Line64)
     ) cache (
         .clk(clk),
         .rst_n(rst_n),
         .look_read(active && look_read),
         .look_index(look_addr[CacheBits+1:2]),
         .cpu_valid(active && cpu_valid && cpu_addr[31:30] == 0),
-        .physical_word(ram_addr[34:2]),
+        .physical_word(physical[34:2]),
         .strb(cpu_strb),
         .wdata(cpu_wdata),
         .cpu_ready(mem_ack),
         .cpu_data(mem_data),
-        .ram_valid(ram_valid),
-        .ram_ready(ram_ready),
+        .ram_valid(cache_valid),
+        .ram_ready(cache_ready),
         .ram_rdata(ram_rdata)
     );
-    // 256 MiB CPU aperture for the per-source compressed KV and index-key cache.
-    logic [6:0] bank;
-    assign ram_addr  = cpu_addr[31:28] == 4'h1 ? {bank, cpu_addr[27:0]} : {3'd0, cpu_addr};
-    assign ram_wdata = cpu_wdata;
-    assign ram_strb  = cpu_strb;
+    if (Wide) begin : posted
+        ds_store_queue writes (
+            .clk(clk), .rst_n(rst_n), .active(active),
+            .valid(cache_valid), .ready(cache_ready), .empty(stores_empty),
+            .addr(physical), .wdata(cpu_wdata), .strb(cpu_strb),
+            .ram_valid(ram_valid), .ram_ready(ram_ready), .ram_addr(ram_addr),
+            .ram_wdata(ram_wdata), .ram_strb(ram_strb)
+        );
+    end else begin : blocking
+        assign stores_empty = 1'b1;
+        assign cache_ready = ram_ready;
+        assign ram_valid = cache_valid;
+        assign ram_addr = physical;
+        assign ram_wdata = cpu_wdata;
+        assign ram_strb = cpu_strb;
+    end
     // Commit a token only after the external receiver accepted it.
     logic token_ack;
     assign token_valid = wr && port == ds_pkg::TokenPort && !token_ack;
@@ -103,16 +123,16 @@ module ds_soc #(
     logic [31:0] head_word;
     logic [7:0] host_scale;
     wire [47:0] dma_addr, dense_addr;
-    wire [3:0] mbytes;
+    wire [5:0] mbytes;
     wire [5:0] dbytes;
     wire [34:0] mspan, dspan;
     assign weight_span = mbusy ? mspan : dbusy ? dspan : 0;
-    assign weight_bytes = mbusy ? {2'd0,mbytes} : dbusy ? dbytes : 6'd4;
+    assign weight_bytes = mbusy ? mbytes : dbusy ? dbytes : 6'd4;
     wire [31:0] dense_result;
     wire free_bus = !mbusy && !dbusy;
     logic scalar_ack;
     logic [31:0] scalar_data;
-    wire scalar = active && cpu_valid && cpu_addr[31] && free_bus && !scalar_ack;
+    wire scalar = active && stores_empty && cpu_valid && cpu_addr[31] && free_bus && !scalar_ack;
     assign weight_valid = active && (mreq || dreq || scalar);
     assign weight_addr  = mbusy ? dma_addr : dbusy ? dense_addr : {page, cpu_addr[30:0]};
     ds_dense #(
@@ -141,8 +161,8 @@ module ds_soc #(
     );
 
     wire msend, mready, expert_valid, output_valid, cmd_ready;
-    wire [63:0] mword;
-    wire [ 7:0] mscale;
+    wire [DenseLanes*8-1:0] mword;
+    wire [ScaleBits-1:0] mscale;
     wire [ 8:0] eid;
     wire [15:0] alpha, obf;
     wire [4:0] err;
@@ -155,34 +175,67 @@ module ds_soc #(
     wire reject_moe = moe_write && cmd_ready &&
         ((port == ds_pkg::MoeStart && !shape_ok) || port == ds_pkg::MoePush ||
          port == ds_pkg::GateStart || port == ds_pkg::ExpertStart);
-    ds_stream_dma dma (
-        .clk(clk),
-        .rst_n(rst_n),
-        .h(hidden_width),
-        .f(ffn_width),
-        .gate_start(moe_write && port == ds_pkg::GateStart && !cmd_ready),
-        .expert_start(moe_write && port == ds_pkg::ExpertStart && !cmd_ready),
-        .shared(is_shared),
-        .bias(cpu_wdata),
-        .w1(base[0]),
-        .s1(base[1]),
-        .w3(base[2]),
-        .s3(base[3]),
-        .w2(base[4]),
-        .s2(base[5]),
-        .busy(mbusy),
-        .request(mreq),
-        .address(dma_addr),
-        .read_bytes(mbytes),.stream_bytes(mspan),
-        .ready(weight_ready),
-        .data(weight_data[63:0]),
-        .send(msend),
-        .sink_ready(mready),
-        .word(mword),
-        .scale(mscale)
-    );
+    if (Wide) begin : wide_stream
+        ds_wide_dma dma (
+            .clk(clk),
+            .rst_n(rst_n),
+            .bias_push(moe_write && port == 31 && !cmd_ready),
+            .clear_bias(moe_write && port == ds_pkg::MoeStart && cmd_ready),
+            .h(hidden_width),
+            .f(ffn_width),
+            .gate_start(moe_write && port == ds_pkg::GateStart && !cmd_ready),
+            .expert_start(moe_write && port == ds_pkg::ExpertStart && !cmd_ready),
+            .shared(is_shared),
+            .bias(cpu_wdata),
+            .w1(base[0]),
+            .s1(base[1]),
+            .w3(base[2]),
+            .s3(base[3]),
+            .w2(base[4]),
+            .s2(base[5]),
+            .busy(mbusy),
+            .request(mreq),
+            .address(dma_addr),
+            .read_bytes(mbytes),.stream_bytes(mspan),
+            .ready(weight_ready),
+            .data(weight_data),
+            .send(msend),
+            .sink_ready(mready),
+            .word(mword),
+            .scale(mscale)
+        );
+    end else begin : compact_stream
+        wire [3:0] size;
+        assign mbytes = {2'd0, size};
+        ds_stream_dma dma (
+            .clk(clk),
+            .rst_n(rst_n),
+            .h(hidden_width),
+            .f(ffn_width),
+            .gate_start(moe_write && port == ds_pkg::GateStart && !cmd_ready),
+            .expert_start(moe_write && port == ds_pkg::ExpertStart && !cmd_ready),
+            .shared(is_shared),
+            .bias(cpu_wdata),
+            .w1(base[0]),
+            .s1(base[1]),
+            .w3(base[2]),
+            .s3(base[3]),
+            .w2(base[4]),
+            .s2(base[5]),
+            .busy(mbusy),
+            .request(mreq),
+            .address(dma_addr),
+            .read_bytes(size),.stream_bytes(mspan),
+            .ready(weight_ready),
+            .data(weight_data[63:0]),
+            .send(msend),
+            .sink_ready(mready),
+            .word(mword),
+            .scale(mscale)
+        );
+    end
     ds_chip #(
-        .PackedFp4(1)
+        .PackedFp4(1), .Wide(Wide)
     ) moe (
         .clk(clk),
         .rst_n(rst_n),
@@ -193,8 +246,8 @@ module ds_soc #(
         .ffn_blocks(cpu_wdata[15:8]),
         .in_valid(mbusy ? msend : moe_write && port == ds_pkg::MoePush),
         .in_ready(mready),
-        .in_data(mbusy ? mword : {head_word, cpu_wdata}),
-        .in_scale(mbusy ? mscale : host_scale),
+        .in_data(mbusy ? mword : (DenseLanes*8)'({head_word, cpu_wdata})),
+        .in_scale(mbusy ? mscale : ScaleBits'(host_scale)),
         .req_valid(expert_valid),
         .req_ready(rd && port == ds_pkg::ExpertId),
         .req_id(eid),
@@ -220,6 +273,7 @@ module ds_soc #(
     end
     assign ack = active && ((io && io_ready) || scalar_ack || mem_ack);
     assign cpu_rdata=cpu_addr[31] ? scalar_data : !io ? mem_data :
+        port==31 ? {31'd0,Wide} :
         port==ds_pkg::DenseResult ? dense_result : port==ds_pkg::ExpertId ? {alpha,7'b0,eid} :
         port==ds_pkg::MoeResult ? {16'd0,obf} : {26'd0,dfault,err};
     always_ff @(posedge clk) begin

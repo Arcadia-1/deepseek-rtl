@@ -1,0 +1,35 @@
+# Bandwidth and multi-token execution
+
+The integrated ICsprout55 v2 burst subsystem has one 256-bit read channel, one active token and a 250 MHz timing target. The 100 MHz baseline and 500 MHz stretch target are evaluated separately. No frequency, memory efficiency or token rate in this note is a silicon measurement.
+
+## Single-stream decode
+
+Five mandatory matrix categories in [traffic.py](../full/deploy/traffic.py) consume 12,208,046,080 bytes for a step that produces logits. This excludes scales, gate, Engram, index, KV traffic, cache misses, host work and other overhead. With C independent 256-bit channels at frequency f and useful fraction u, payload bandwidth is 32 C f u bytes/s. Divide that by the mandatory bytes per step for an optimistic bandwidth ceiling. A single 300 MHz channel supplies at most 9.6 GB/s or about 0.786 tokens/s.
+
+| Scenario | Useful bandwidth | Single-stream ceiling for this subset |
+|---|---:|---:|
+| 1 × 256 bits, 250 MHz, 100% | 8 GB/s | 0.655 tokens/s |
+| 4 × 256 bits, 250 MHz, 80% | 25.6 GB/s | 2.10 tokens/s |
+| 8 × 256 bits, 500 MHz, 80% | 102.4 GB/s | 8.39 tokens/s |
+
+A 10 tokens/s single-stream goal requires at least 122.08 GB/s sustained weight payload. At 30 tokens/s it requires at least 366.24 GB/s. Even eight channels in the last scenario fall short of the first target. Evaluate a wider high-bandwidth memory controller interface and the corresponding replicated compute before selecting the memory system. There is no HBM PHY or selected package in this repository.
+
+## Prefill and independent sequences
+
+[The firmware](../full/fw/main.c) skips the vocabulary head until the final prompt position. With no reuse, P prompt tokens therefore consume P × 10,884,218,880 + 1,323,827,200 bytes for this subset. At P = 1,000 this is about 10.89 TB. A group of T activation rows can share dense and shared-expert weights once. For routed experts use the **union of selected IDs** per layer. Identical choices load 6 experts. Disjoint choices load up to min(6 T, 384). Independent uniform six-of-384 selections give an expected 384 × (1 − (1 − 6/384)^T) unique experts. Report all three scenarios until real router traces are available.
+
+The proposed prefill target is at least fourfold fewer weight packets on shared rows at T=4 and eightfold at T=8. At 250 MHz, one 80%-efficient channel and perfect T=8 reuse of all non-head matrices, the long-prompt bandwidth ceiling approaches 4.70 prompt tokens/s. Expert divergence lowers that number. Concurrent decoding batches independent sequences only. Future tokens of one sequence depend on the preceding logits.
+
+```sh
+python3 full/deploy/traffic.py --mhz 250 --efficiency 0.8 --target-tps 10
+python3 full/deploy/traffic.py --mhz 250 --efficiency 0.8 --prefill --tokens 1000 --tile 8 --routes uniform
+python3 full/deploy/traffic.py --mhz 500 --channels 8 --tokens 8 --tile 8 --routes disjoint
+```
+
+## RTL boundary and remaining integration
+
+[ds_token_tile](../rtl/ds_token_tile.sv) broadcasts one weight packet to T activation rows. Each row has its own activation scales, exact reductions and Q24 accumulator. Present all rows on the same take edge with one shared row_end. The wide MoE engine uses T=1. The [tile regression](../full/tests/token_tile.sv) holds total work fixed at eight rows and expects 104, 26 and 13 accepted packets for T=1, 4 and 8 in each format. This measures packet demand at the arithmetic input. The current external DMA still handles one sequence.
+
+For system integration, group rows by layer and expert, gather T activation rows in independently addressed banks and retain a token-to-slot map. Mask inactive slots at writeback. Keep separate routing coefficients, quantizer state and causal KV positions per sequence. Dispatch output tiles of 32 rows round-robin across 1, 2, 4 or 8 replicas, each with a private burst reader, response credits, scale store and token tile. Keep all K contributions for an output row on one replica to preserve reduction order. Merge results by sequence, layer, expert and row before the next dependent stage. Drain all replicas on faults. A shared bus behind these readers limits aggregate throughput to its own measured bandwidth.
+
+The dense multi-row path, multi-token scheduler, activation banks, channel replicas and reorder logic remain open. Require end-to-end comparison with serial execution, including expert divergence and short tail tiles, before reporting system speedup.

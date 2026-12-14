@@ -31,10 +31,11 @@ static int halt_test(){
         }
         t.cfg_valid=0;t.cfg_run=1;tick();t.cfg_run=0;
         const uint32_t code[]={
-            0x400000b7,0x02a00113, // x1 = MMIO, x2 = 42
-            0x0020a623,           // progress = 42
+            // Two C.NOPs bracket three unaligned RV32 instructions.
+            // ADDI crosses the 8-byte line boundary at PC = 0x10006.
+            0x00b70001,0x01134000,0xa62302a0,0x00010020,
             test.instruction,
-            0x00202023,0x0020a223,0x0000006f,0x00000013
+            0x00202023,0x0020a223,0x0000006f,0x00000013,0x00000013
         };
         int quiet=0;
         for(int i=0;i<20000 && quiet<256;i++){

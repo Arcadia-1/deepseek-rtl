@@ -1,6 +1,8 @@
 // Single-token, streamed DeepSeek-V4.1-Flash-1214 MoE accelerator.
 // See docs/interface.md for beat order, fixed-point formats and error flags.
-module ds_moe (
+module ds_moe #(
+    parameter bit Wide = 0
+) (
     input logic clk,
     input logic rst_n,
     input logic cmd_valid,
@@ -14,8 +16,8 @@ module ds_moe (
     input logic in_valid,
     output logic in_ready,
     output logic routed,
-    input logic [63:0] in_data,
-    input logic [7:0] in_scale,
+    input logic [(Wide ? 256 : 64)-1:0] in_data,
+    input logic [(Wide ? 16 : 8)-1:0] in_scale,
     output logic req_valid,
     input logic req_ready,
     output logic [8:0] req_id,
@@ -39,7 +41,8 @@ module ds_moe (
         WRITE = 8,
         READ_Y = 9,
         ROUND_Y = 10,
-        WAIT_Y = 11
+        WAIT_Y = 11,
+        READ_Z = 12
     } state_t;
     localparam logic [1:0] W1 = 0, W3 = 1, W2 = 2;
     logic bypass;
@@ -53,13 +56,19 @@ module ds_moe (
     wire shared = expert == 6;
     wire final_h = row == {h_last, 3'b111};
     wire final_f = row == {f_last, 3'b111};
-    wire final_beat = beat == (matrix == W2 ? f_last : h_last);
+    // Count in units of eight activations. For an odd number of blocks
+    // a routed word carries just one group, never part of the next row.
+    wire [9:0] row_last = matrix == W2 ? f_last : h_last;
+    wire paired = Wide && !shared && row_last[2];
+    wire [9:0] step_mask = !Wide ? 10'd0 : paired ? 10'd7 : 10'd3;
+    wire final_beat = (beat | step_mask) == row_last;
+    logic feed_pause;
     assign routed = state == FEED && !shared;
     assign cmd_ready = state == IDLE;
-    assign in_ready = (state == ROUTE || state == LOAD || state == FEED);
+    assign in_ready = (state == ROUTE || state == LOAD || (state == FEED && !feed_pause));
     assign out_valid = state == WRITE;
     assign req_valid = state == REQUEST;
-    wire accept_w = state == FEED && in_valid;
+    wire accept_w = state == FEED && in_valid && !feed_pause;
 
     // Stable streaming insertion, strongest first. Each candidate is compared
     // to the PREVIOUS six slots. A later equal rank cannot displace an earlier ID.
@@ -105,65 +114,35 @@ module ds_moe (
     wire [50:0] raw = shared ? 51'd0 : {19'd0, scores[expert]};
 
     // Synchronous memories. Read the next word only when this beat transfers.
-    wire [71:0] x_reg, z_reg;
     wire signed [63:0] y_reg;
-    wire [9:0] next_addr=state!=FEED ? 10'd0 : (!in_valid ? beat :
-                         (final_beat ? 10'd0 : beat+1'b1));
-    wire [71:0] operand = matrix == W2 ? z_reg : x_reg;
+    wire [9:0] next_addr = !accept_w || final_beat ? 10'd0 : (beat | step_mask) + 1'b1;
     wire [71:0] z_word;
     wire emit, finished;
-    wire signed [63:0] scaled;
-    logic signed [63:0] row_acc, gate;
-    wire signed [63:0] projection = row_acc + scaled;
+    wire signed [63:0] gate, up, projection;
     wire signed [63:0] proj_bf, unused_sum;
     wire [15:0] unused_code;
-    wire scaled_valid, scaled_last, invalid, range_err;
+    wire row_valid, invalid, range_err;
     wire act_valid, rounded_valid, output_valid;
     wire signed [33:0] act_result;
-    // The receive counter can be several rows ahead of retirement. W1/W3
-    // always alternate until the last activation block has been quantized.
-    logic up_next;
+    // Retirement follows the projection pipeline, independently of intake.
     logic [12:0] retired;
     logic [4:0] act_pos;
     wire is_down = matrix == W2;
-    wire activate = rounded_valid && !is_down && up_next;
+    wire activate;
     wire write_y = rounded_valid && is_down;
     wire signed [63:0] combined = proj_bf + (expert == 0 ? 64'sd0 : y_reg);
     wire host_load = state == LOAD && in_valid;
     wire start_expert = state == REQUEST && req_ready;
     wire start_down = state == DRAIN && !is_down && finished && {1'b0, z_addr} == f_last;
     // The output bank has one port. Read the next partial sum one cycle
-    // after retirement, when retired has advanced. Even the shortest W2
-    // row takes four beats. Expert zero initializes every sum from scratch.
+    // after retirement. Space single-packet W2 rows by two cycles for
+    // read / write alternation. Expert zero initializes every sum.
     logic prefetch_y;
     always_ff @(posedge clk) begin
         if (!rst_n) prefetch_y <= 0;
         else prefetch_y <= expert != 0 &&
             (start_down || (write_y && retired != {h_last, 3'b111}));
     end
-    ds_sram_sp #(
-        .Width(72),
-        .Depth(640)
-    ) inputs (
-        .clk(clk),
-        .en (rst_n && (x_we || host_load || start_expert || (accept_w && !is_down))),
-        .mask(x_we || host_load),
-        .addr(x_we ? x_wa : host_load ? beat : next_addr),
-        .wd (x_we ? x_wd : {in_scale, in_data}),
-        .rd (x_reg)
-    );
-    ds_sram_dp #(
-        .Width(72),
-        .Depth(288)
-    ) hidden (
-        .clk(clk),
-        .we (rst_n && emit),
-        .wa (z_addr),
-        .wd (z_word),
-        .re (rst_n && (start_down || (accept_w && is_down))),
-        .ra (next_addr[8:0]),
-        .rd (z_reg)
-    );
     ds_sram_sp #(
         .Width(64),
         .Depth(5120)
@@ -178,7 +157,7 @@ module ds_moe (
     ds_bf_round project_round (
         .clk(clk),
         .rst_n(rst_n),
-        .take(scaled_valid && scaled_last),
+        .take(row_valid),
         .valid(rounded_valid),
         .number(projection),
         .rounded(proj_bf),
@@ -194,29 +173,128 @@ module ds_moe (
         .bf16(out_bf16)
     );
 
-    ds_dot8 mac (
-        .clk(clk),
-        .rst_n(rst_n),
-        .take(accept_w),
-        .shared(shared),
-        .block_end(&beat[1:0]),
-        .row_end(final_beat),
-        .x(operand[63:0]),
-        .w(in_data),
-        .sx(operand[71:64]),
-        .sw(in_scale),
-        .invalid(invalid),
-        .range_err(range_err),
-        .valid(scaled_valid),
-        .last(scaled_last),
-        .value(scaled)
-    );
+    if (Wide) begin : tiled
+        wire [575:0] x_reg, z_reg;
+        wire [9:0] x_addr = x_we ? x_wa : host_load ? beat : next_addr;
+        wire [8:0] za = emit ? z_addr : next_addr[8:0];
+        wire [71:0] x_write = x_we ? x_wd : {in_scale[7:0], in_data[63:0]};
+        ds_sram_sp #(.Width(576), .Depth(80), .WordBits(72)) inputs (
+            .clk(clk), .en(rst_n && (x_we || host_load || start_expert || (accept_w && !is_down))),
+            .mask((x_we || host_load) ? 8'b1 << x_addr[2:0] : 8'd0),
+            .addr(x_addr[9:3]), .wd({8{x_write}}), .rd(x_reg)
+        );
+        ds_sram_sp #(.Width(576), .Depth(36), .WordBits(72)) hidden (
+            .clk(clk), .en(rst_n && (emit || state == READ_Z || (accept_w && is_down))),
+            .mask(emit ? 8'b1 << za[2:0] : 8'd0),
+            .addr(za[8:3]), .wd({8{z_word}}), .rd(z_reg)
+        );
+        // Each scale group spans four 72-bit slices. Select just the
+        // first scale in each group after checking input scale consistency.
+        wire [575:0] slices = is_down ? z_reg : x_reg;
+        wire [511:0] values;
+        for (genvar i = 0; i < 8; i = i + 1) begin : unpack
+            assign values[64*i+:64] = slices[72*i+:64];
+        end
+        wire [47:0] unused_repeat = {slices[575:568], slices[503:496], slices[431:424],
+                                     slices[287:280], slices[215:208], slices[143:136]};
+        wire [255:0] low_x = beat[2] ? values[511:256] : values[255:0];
+        wire [7:0] low_sx = beat[2] ? slices[359:352] : slices[71:64];
+        ds_token_tile #(.Tokens(1)) mac (
+            .clk(clk), .rst_n(rst_n), .take(accept_w), .shared(shared),
+            .paired(paired), .row_end(final_beat),
+            .x({values[511:256],low_x}), .sx({slices[359:352],low_sx}),
+            .w(in_data), .sw(in_scale), .invalid(invalid), .range_err(range_err),
+            .valid(row_valid), .projection(projection)
+        );
+
+        // Retire 32 W1 rows, then pair each W3 result with its stored W1.
+        logic [5:0] slot;
+        logic fire;
+        logic signed [63:0] up_q;
+        wire forward = rounded_valid && !is_down;
+        ds_rf #(.Width(64), .Depth(32)) gates (
+            .clk(clk), .we(forward && !slot[5]), .re(forward && slot[5]),
+            .wa(slot[4:0]), .ra(slot[4:0]), .wd(proj_bf), .rd(gate)
+        );
+        always_ff @(posedge clk) begin
+            if (!rst_n || start_expert) slot <= 0;
+            else if (forward) slot <= slot + 1'b1;
+            fire <= rst_n && forward && slot[5];
+            if (forward && slot[5]) up_q <= proj_bf;
+        end
+        assign activate = fire;
+        assign up = up_q;
+    end else begin : compact
+        wire [71:0] x_reg, z_reg;
+        wire [71:0] operand = is_down ? z_reg : x_reg;
+        logic up_next;
+        logic signed [63:0] gate_q;
+        always_ff @(posedge clk) begin
+            if (!rst_n || start_expert) up_next <= 0;
+            else if (rounded_valid && !is_down) begin
+                if (!up_next) gate_q <= proj_bf;
+                up_next <= !up_next;
+            end
+        end
+        assign activate = rounded_valid && !is_down && up_next;
+        assign up = proj_bf;
+        assign gate = gate_q;
+        ds_sram_sp #(
+            .Width(72),
+            .Depth(640)
+        ) inputs (
+            .clk(clk),
+            .en (rst_n && (x_we || host_load || start_expert || (accept_w && !is_down))),
+            .mask(x_we || host_load),
+            .addr(x_we ? x_wa : host_load ? beat : next_addr),
+            .wd (x_we ? x_wd : {in_scale, in_data}),
+            .rd (x_reg)
+        );
+        ds_sram_dp #(
+            .Width(72),
+            .Depth(288)
+        ) hidden (
+            .clk(clk),
+            .we (rst_n && emit),
+            .wa (z_addr),
+            .wd (z_word),
+            .re (rst_n && (start_down || (accept_w && is_down))),
+            .ra (next_addr[8:0]),
+            .rd (z_reg)
+        );
+        wire signed [63:0] scaled;
+        logic signed [63:0] row_acc;
+        wire scaled_valid, scaled_last;
+        assign projection = row_acc + scaled;
+        assign row_valid = scaled_valid && scaled_last;
+        always_ff @(posedge clk) begin
+            if (!rst_n) row_acc <= 0;
+            else if (scaled_valid) row_acc <= scaled_last ? 64'sd0 : projection;
+        end
+        ds_dot8 mac (
+            .clk(clk),
+            .rst_n(rst_n),
+            .take(accept_w),
+            .shared(shared),
+            .block_end(&beat[1:0]),
+            .row_end(final_beat),
+            .x(operand[63:0]),
+            .w(in_data),
+            .sx(operand[71:64]),
+            .sw(in_scale),
+            .invalid(invalid),
+            .range_err(range_err),
+            .valid(scaled_valid),
+            .last(scaled_last),
+            .value(scaled)
+        );
+    end
     ds_swiglu activation (
         .clk(clk),
         .rst_n(rst_n),
         .start(activate),
         .gate(gate),
-        .up(proj_bf),
+        .up(up),
         .alpha(req_alpha),
         .valid(act_valid),
         .result(act_result)
@@ -238,9 +316,8 @@ module ds_moe (
             state <= IDLE;
             error <= 0;
             done <= 0;
-            row_acc <= 0;
             bypass <= 0;
-            up_next <= 0;
+            feed_pause <= 0;
             retired <= 0;
             act_pos <= 0;
             z_addr <= 0;
@@ -255,20 +332,16 @@ module ds_moe (
             beat <= 0;
         end else begin
             done <= 0;
-            if ((accept_w || (state == LOAD && in_valid))) begin
-                if (beat[1:0] == 0) block_scale <= in_scale;
-                else if (in_scale != block_scale) error[2] <= 1;
+            feed_pause <= Wide && accept_w && is_down && beat == 0 && final_beat && expert != 0;
+            if ((!Wide && accept_w) || host_load) begin
+                if (beat[1:0] == 0) block_scale <= in_scale[7:0];
+                else if (in_scale[7:0] != block_scale) error[2] <= 1;
             end
             if (accept_w && invalid) error[1] <= 1;
             if (accept_w && range_err) error[2] <= 1;
             if (emit) z_addr <= z_addr + 1'b1;
             if (act_valid) act_pos <= act_pos + 1'b1;
-            if (rounded_valid && !is_down) begin
-                if (!up_next) gate <= proj_bf;
-                up_next <= !up_next;
-            end
             if (write_y) retired <= retired + 1'b1;
-            if (scaled_valid) row_acc <= scaled_last ? 64'sd0 : projection;
             case (state)
                 IDLE:
                 if (cmd_valid) begin
@@ -329,21 +402,24 @@ module ds_moe (
                     matrix <= W1;
                     z_addr <= 0;
                     state <= FEED;
-                    up_next <= 0;
                     act_pos <= 0;
                     retired <= 0;
                 end
                 FEED:
-                if (in_valid) begin
-                    if (!final_beat) beat <= beat + 1'b1;
+                if (accept_w) begin
+                    if (!final_beat) beat <= next_addr;
                     else begin
                         beat <= 0;
                         case (matrix)
-                            W1: matrix <= W3;
+                            W1:
+                            if (!Wide || (&row[4:0])) begin
+                                matrix <= W3;
+                                if (Wide) row[4:0] <= 0;
+                            end else row <= row + 1'b1;
                             W3:
                             if (final_f) state <= DRAIN;
                             else begin
-                                matrix <= W1;
+                                if (!Wide || (&row[4:0])) matrix <= W1;
                                 row <= row + 1'b1;
                             end
                             default:
@@ -358,7 +434,8 @@ module ds_moe (
                 if (start_down) begin
                     matrix <= W2;
                     row <= 0;
-                    state <= FEED;
+                    if (Wide) state <= READ_Z;
+                    else state <= FEED;
                 end else if (write_y && retired == {h_last, 3'b111}) begin
                     if (shared) begin
                         row   <= 0;
@@ -368,6 +445,7 @@ module ds_moe (
                         state  <= PREP;
                     end
                 end
+                READ_Z:  state <= FEED;
                 READ_Y:  state <= ROUND_Y;
                 ROUND_Y: begin
                     out_data <= y_reg;

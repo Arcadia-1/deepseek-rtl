@@ -1,4 +1,4 @@
-// Freestanding RV32IM inference firmware. No host math callbacks or libc.
+// Freestanding RV32IMC inference firmware. No host math callbacks or libc.
 #include "model.h"
 #ifdef DS_PROFILE_PHASES
 // Diagnostic ELF only. Bits 27:0 retain the position and layer protocol.
@@ -224,10 +224,20 @@ static void moe(const Layer*l,const float*x,float*y){
     if(!wide){
         IO[9]=(H/32)|((F/32)<<8);
         for(int j=0;j<H;j++)IO[10]=bits(x[j])>>16;
+        // The burst front end retains all 384 biases during a single DMA.
+        u32 gate_table=IO[31]&1;
         for(int e=0;e<384;e++){
             float b=fload(l->bias.w,e)*65536;
-            point(0,l->gate.w+2*H*e);
-            IO[11]=(u32)(int)(b+(b<0?-.5f:.5f));
+            u32 value=(u32)(int)(b+(b<0?-.5f:.5f));
+            if(gate_table) IO[31]=value;
+            else{
+                point(0,l->gate.w+2*H*e);
+                IO[11]=value;
+            }
+        }
+        if(gate_table){
+            point(0,l->gate.w);
+            IO[11]=0;
         }
         u32 e=dispatch(l,y);
         if(!e)return;

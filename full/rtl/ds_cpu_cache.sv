@@ -3,6 +3,7 @@
 // comparison are required before a hit can complete. MMIO and weights bypass it.
 // RAM is exclusively owned by this CPU from reset release to halt.
 module ds_cpu_cache #(
+    parameter bit Line64 = 0,
     parameter integer IndexBits = ds_pkg::CacheIndexBits
 ) (
     input logic clk,
@@ -17,44 +18,60 @@ module ds_cpu_cache #(
     output logic [31:0] cpu_data,
     output logic ram_valid,
     input logic ram_ready,
-    input logic [31:0] ram_rdata
+    input logic [(Line64 ? 64 : 32)-1:0] ram_rdata
 );
-    // 4096 entries of {valid, physical address tag, payload}. Invalidate by
-    // sweeping one line/clock at startup, without relying on SRAM power-up data.
-    localparam integer Width = 66 - IndexBits;
+    // IndexBits counts 32-bit word addresses. Keep the total data capacity
+    // constant when combining adjacent words under one physical tag.
+    localparam integer Words = Line64 ? 2 : 1;
+    localparam integer Rows = IndexBits - (Line64 ? 1 : 0);
+    localparam integer Width = 33 - IndexBits + 33*Words;
     wire [Width-1:0] probe;
-    logic [IndexBits-1:0] probe_index, sweep;
+    logic [Rows-1:0] probe_index, sweep;
     logic clearing, probe_valid;
-    wire [IndexBits-1:0] index = physical_word[IndexBits+1:2];
+    wire [Rows-1:0] index = physical_word[IndexBits+1:IndexBits+2-Rows];
     wire [32-IndexBits:0] tag = physical_word[34:IndexBits+2];
+    wire [Words-1:0] present = probe[Width-1-:Words];
+    wire [Words-1:0] selected = Line64 && physical_word[2] ? Words'(2) : Words'(1);
     wire store = |strb;
-    wire hit=!store && probe_valid && probe_index==index &&
-              probe[Width-1] && probe[Width-2:32]==tag;
+    wire hit = !store && probe_valid && probe_index == index && |(present & selected) &&
+               probe[Width-Words-1:32*Words] == tag;
+    wire [31:0] current_word, refill_word;
+    if (Line64) begin : line
+        assign current_word = physical_word[2] ? probe[63:32] : probe[31:0];
+        assign refill_word = physical_word[2] ? ram_rdata[63:32] : ram_rdata[31:0];
+    end else begin : single
+        assign current_word = probe[31:0];
+        assign refill_word = ram_rdata;
+    end
     logic completed;
     logic [31:0] returned;
     assign ram_valid = cpu_valid && !clearing && !hit && !completed;
     wire commit = ram_valid && ram_ready;
     assign cpu_ready = completed || (cpu_valid && !clearing && hit);
-    assign cpu_data  = completed ? returned : probe[31:0];
+    assign cpu_data  = completed ? returned : current_word;
     // A byte/halfword write invalidates the whole slot. Full stores allocate
-    // only after acknowledgement, so a failed write cannot create a valid line.
-    wire [Width-1:0] fill = {(!store || (&strb)), tag, store ? wdata : ram_rdata};
-    wire [IndexBits-1:0] dest = clearing ? sweep : index;
+    // on local acceptance. Posted errors stop the core and reset sweeps all tags.
+    // A full store allocates only its own half. The adjacent word may
+    // belong to another tag and is never inferred from stale probe data.
+    wire [Words-1:0] valid_mask = !store ? {Words{1'b1}} : (&strb) ? selected : Words'(0);
+    wire [Width-1:0] fill = {valid_mask, tag, store ? {Words{wdata}} : ram_rdata};
+    wire [Rows-1:0] dest = clearing ? sweep : index;
     wire write_line = clearing || commit;
+    wire [Rows-1:0] look_row = Rows'(look_index >> (Line64 ? 1 : 0));
     ds_sram_sp #(
         .Width(Width),
-        .Depth(1 << IndexBits)
+        .Depth(1 << Rows)
     ) cache_lines (
         .clk(clk),
         .en (rst_n && (write_line || look_read)),
         .mask(write_line),
-        .addr(write_line ? dest : look_index),
+        .addr(write_line ? dest : look_row),
         .wd (clearing ? {Width{1'b0}} : fill),
         .rd (probe)
     );
     always_ff @(posedge clk) begin
         if (look_read) begin
-            probe_index <= look_index;
+            probe_index <= look_row;
         end
         if (!rst_n) begin
             completed <= 0;
@@ -63,7 +80,7 @@ module ds_cpu_cache #(
             probe_valid <= 0;
         end else begin
             completed <= commit;
-            if (commit) returned <= ram_rdata;
+            if (commit) returned <= refill_word;
             // Discard ambiguous read-during-write results. If no valid probe
             // is available the normal RAM transaction remains authoritative.
             probe_valid <= look_read && !clearing && !commit && !ram_valid;

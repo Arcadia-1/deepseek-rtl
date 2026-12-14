@@ -14,7 +14,7 @@ module ds_axi_bridge (
     input logic [34:0] ram_addr,
     input logic [31:0] ram_wdata,
     input logic [3:0] ram_strb,
-    output logic [31:0] ram_rdata,
+    output logic [63:0] ram_rdata,
     input logic weight_valid,
     output logic weight_ready,
     input logic [3:0] weight_bytes,
@@ -76,7 +76,7 @@ module ds_axi_bridge (
     assign ram_ready = state == ACK && !weight && !discard;
     assign weight_ready = state == ACK && weight && !discard;
     assign weight_data = value;
-    assign ram_rdata = value[31:0];
+    assign ram_rdata = value;
     assign m_axi_araddr = addr;
     assign m_axi_awaddr = addr;
     assign m_axi_arprot = 3'b000;
@@ -152,7 +152,7 @@ module ds_axi_bridge (
                         addr <= addr + 8;
                         state <= AR;
                     end else begin
-                        value <= 64'(joined >> shift_bits);
+                        value <= weight ? 64'(joined >> shift_bits) : m_axi_rdata;
                         state <= ACK;
                     end
                 end

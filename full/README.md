@@ -17,9 +17,11 @@ make verify
 make verify-real
 ```
 
-- `make chip` covers lint, the release RV32IM ELF, cache, compact dense, bridge simulation and bounded bridge assertions. `make verify` also runs both halt suites, gate and expert DMA, wide dense, burst simulation and proofs, structural and style checks, native tests, the reduced 40-layer fixture, ablation and standalone MoE including generic gate replay.
+- `make chip` covers lint, the release RV32IMC ELF, cache, compact dense, bridge simulation and bounded bridge assertions. `make verify` also runs both halt suites, gate and expert DMA, wide dense, burst simulation and proofs, structural and style checks, native tests, the reduced 40-layer fixture, ablation and standalone MoE including generic gate replay.
 - `make verify-real` needs HTTP Range access to selected official weights. It builds the standalone oracle first and runs the compact and burst replays in sequence. The compact and burst simulation models use randomized initialization. Simulation builds check enabled addresses on SRAMs with non-power-of-two depths.
 - To use an existing [Python environment](requirements.txt), set `PYTHON=/absolute/path/to/python` on the make command line. Run the release image on a host with the complete raw files. The reduced firmware is only for regression.
+
+Run `make cpu-compare` on the shared host after the main numerical regression. This replays block 0 three times using the same posted-write and wide MoE datapaths. It reports ELF .text size and cycles, reads and writes for RV32IM with 4-byte and 8-byte lines, then RV32IMC with 8-byte lines. Keep the three logs under build/line*.log. The Lite totals include scalar weight accesses and are sensitive to layout and stalls.
 
 ### Partial-checkpoint tests
 
@@ -67,7 +69,7 @@ build/venv/bin/python deploy/run.py burst --root /data/ds1214 --prompt 'Explain 
 
 Use `axi` for the compact AXI-Lite port or `rtl` for the logical core memory interface. Both AXI simulators read `axi.txt` and `map.cfg`. The core simulator reads `memory.txt`. Add `--prepare` to download missing raw files. The RTL accepts one text sequence, H = 5,120, F = 2,304, vocabulary 129,280, greedy decoding and EOS ID 1. Prompt plus generation must fit 1,048,576 positions. Vision, tool execution and DSpark are outside the RTL.
 
-The five matrix categories in [traffic.py](deploy/traffic.py) require about 12.21 GB of payload per step before scales, gate reads, Engram, sparse indexing, scalar work and prefill. The burst dense path takes up to 32 FP8, 16 BF16 or 8 FP32 weights per clock. The expert dot product still takes eight elements per clock. Peak interface capacity does not establish sustained performance. See [full-checkpoint validation](https://github.com/Arcadia-1/deepseek-rtl/issues/12).
+The five matrix categories in [traffic.py](deploy/traffic.py) require about 12.21 GB of payload per step before scales, gate reads, Engram, sparse indexing, scalar work and prefill. The burst dense path takes up to 32 FP8, 16 BF16 or 8 FP32 weights per clock. The burst MoE engine accepts 64 routed or 32 shared elements per clock at the official widths. The compact control keeps eight lanes. See [bandwidth limits and scaling](../docs/throughput.md). Peak interface capacity does not establish sustained performance. See [full-checkpoint validation](https://github.com/Arcadia-1/deepseek-rtl/issues/12).
 
 ## Official GPU reference
 

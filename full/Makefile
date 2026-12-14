@@ -8,7 +8,7 @@ VL = --x-initial unique --x-assign unique -Wno-TIMESCALEMOD -Wno-PINMISSING -Wno
 SIM_FLAGS = $(VL) -DDS_CHECK_SRAM
 .PHONY: all env lint smoke synth chip axi-synth bridge-test audit probe axi-probe index-test tp-test boot-test
 all: chip index-test packed-test smoke
-chip: lint build/release.elf cache-test dense-test bridge-test bridge-proof
+chip: lint build/release.elf cache-test store-test dense-test bridge-test bridge-proof
 .PHONY: bridge-proof
 bridge-proof: | build
 	yosys -ql build/axi-proof.log tests/axi_contract.ys
@@ -25,6 +25,8 @@ lint: | build
 	verilator --lint-only -Wall --top-module ds_cpu_cache $(MEM) rtl/ds_cpu_cache.sv
 	verilator --lint-only -Wall --top-module ds_dense $(MEM) rtl/ds_dense.sv
 	verilator --lint-only -Wall --top-module ds_stream_dma rtl/ds_stream_dma.sv
+	verilator --lint-only -Wall --top-module ds_wide_dma $(MEM) rtl/ds_wide_dma.sv
+	verilator --lint-only -Wall --top-module ds_store_queue rtl/ds_store_queue.sv
 	verilator --lint-only -Wall --top-module ds_axi_bridge $(MEM) rtl/ds_axi_bridge.sv rtl/ds_weight_map.sv
 build/%.elf: fw/model.h fw/index.h fw/main.c fw/link.ld fw/compile.sh | build
 	PYTHON=$(PYTHON) sh fw/compile.sh $*
@@ -75,6 +77,12 @@ dense-test: build/dense/Vds_dense
 cache-test: | build
 	iverilog -g2012 -s cpu_cache_test -o build/cache $(MEM) rtl/ds_cpu_cache.sv tests/cpu_cache.sv
 	vvp build/cache
+	iverilog -g2012 -s line_test -o build/line $(MEM) rtl/ds_cpu_cache.sv tests/line.sv
+	vvp build/line
+.PHONY: store-test
+store-test: | build
+	iverilog -g2012 -s store_test -o build/store rtl/ds_store_queue.sv tests/store.sv
+	vvp build/store
 
 .PHONY: axi-moe layer0
 axi-moe: $(AXI) build/moe-probe.elf audit
@@ -113,6 +121,9 @@ style:
 .PHONY: toolchain
 toolchain: | build
 	$(PYTHON) flow/versions.py
+.PHONY: ics55-logic
+ics55-logic: toolchain
+	PYTHON="$(abspath $(PYTHON))" ./flow/block.sh logic-only
 ics55: toolchain
 	PYTHON="$(abspath $(PYTHON))" ./flow/block.sh
 
@@ -135,7 +146,7 @@ timing-dense:
 	$(MAKE) timing-250
 ablation: smoke
 	$(PYTHON) tests/ablation.py
-verify: all halt-test dma-test dense-wide-test burst-test burst-proof structural style ablation
+verify: all halt-test tile-test dma-test dense-wide-test burst-test burst-proof structural style ablation
 	$(MAKE) -C .. PYTHON="$(abspath $(PYTHON))" all
 # Compact and burst use the same memory images. Do not overwrite a running test.
 verify-real:
@@ -147,3 +158,18 @@ verify-real:
 dma-test: | build
 	iverilog -g2012 -s dma_test -o build/dma rtl/ds_stream_dma.sv tests/dma.sv
 	vvp build/dma
+	iverilog -g2012 -DDS_CHECK_SRAM -s wide_dma_test -o build/wide-dma $(MEM) rtl/ds_wide_dma.sv tests/wide_dma.sv
+	vvp build/wide-dma
+
+.PHONY: tile-test
+tile-test: | build
+	iverilog -g2012 -s token_tile_test -o build/tile ../rtl/ds_pkg.sv ../rtl/ds_dot32.sv ../rtl/ds_token_tile.sv tests/token_tile.sv
+	vvp build/tile
+
+# Isolate cache-line and instruction encoding effects. Keep the same AXI
+# memory model, posted queue, wide MoE, numerical checks and RAM footprint.
+build/burst-word/Vds_soc_burst: $(RTL) $(ROM) sim/axi.cpp tests/halt.hpp | build
+	verilator --cc --exe --build -j 4 -O3 $(SIM_FLAGS) "-GLine64=1'b0" -CFLAGS -DDS_BURST --top-module ds_soc_burst -Mdir build/burst-word $(RTL) "$(CURDIR)/sim/axi.cpp" >build/burst-word.log 2>&1 || { tail -25 build/burst-word.log; exit 1; }
+.PHONY: cpu-compare
+cpu-compare: $(BURST) build/burst-word/Vds_soc_burst build/im-control.elf build/symbols.elf audit
+	$(PYTHON) tests/cpu_compare.py

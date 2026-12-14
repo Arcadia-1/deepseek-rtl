@@ -1,6 +1,6 @@
 // Input is signed Q10.24. Alternate banks let the next 32 activations
-// accumulate while the previous group drains. The minimum W1/W3 interval
-// is eight clocks per sample. The native front end waits for finished.
+// accumulate while the previous group drains. Wide W3 can deliver 32 consecutive samples,
+// with the next W1 tile separating complete W3 groups. The native front end waits for finished.
 module ds_quant (
     input logic clk,
     input logic rst_n,

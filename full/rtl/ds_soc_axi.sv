@@ -39,7 +39,8 @@ module ds_soc_axi #(
 );
     wire ram_valid, ram_ready, weight_valid, weight_ready;
     wire [34:0] ram_addr;
-    wire [31:0] ram_wdata, ram_rdata;
+    wire [31:0] ram_wdata;
+    wire [63:0] ram_rdata;
     wire [3:0] ram_strb;
     wire [5:0] weight_bytes;
     wire [47:0] weight_addr;
@@ -81,6 +82,7 @@ module ds_soc_axi #(
         .length(length)
     );
     ds_soc #(
+        .Line64(1'b1),
         .CacheBits (CacheBits),
         .DenseLanes(8)
     ) core (

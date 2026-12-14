@@ -13,7 +13,7 @@ module axi_contract(input wire clk, stop_issue,
     wire [63:0] m_axi_wdata,weight_data;
     wire [7:0] m_axi_wstrb;
     wire ram_ready,weight_ready;
-    wire [31:0] ram_rdata;
+    wire [63:0] ram_rdata;
     wire clear=0, quiescent;
     ds_axi_bridge dut(.base({base[39:3],3'd0}),.*);
     reg prev=0;

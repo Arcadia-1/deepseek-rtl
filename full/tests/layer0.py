@@ -28,7 +28,11 @@ from checkpoint import routing
 root=ROOT/'build/layer0'
 audit=ROOT/'build/audit'
 profile=os.getenv('DS_PROFILE')=='1'
-executable=ROOT/'build'/('profile.elf' if profile else 'release.elf')
+im_control=os.getenv('DS_IM_CONTROL')=='1'
+word_control=os.getenv('DS_WORD_CONTROL')=='1'
+if (im_control or word_control) and (profile or not os.getenv('DS_BURST')):
+    raise ValueError('CPU controls require uninstrumented burst hardware')
+executable=ROOT/'build'/('profile.elf' if profile else 'im-control.elf' if im_control else 'release.elf')
 hashes=json.loads((ROOT/'tests/layer0-ranges.json').read_text())
 regions={tuple(map(int,key.split('-'))):root/key for key in hashes}
 _,base,_,name,_=list(layout())[2]
@@ -57,7 +61,7 @@ def prepare():
     assert struct.unpack_from('<I',(audit/'prompt.bin').read_bytes(),12)[0]==0
     lines=[f'R {addr} ../audit/{file}' for file,addr in ram.items()]
     for file,addr,data in segments(executable):
-        if profile:
+        if profile or im_control:
             (root/file).write_bytes(data)
             lines.append(f'R {addr} {file}')
         else:
@@ -78,8 +82,8 @@ def prepare():
 def symbols():
     # Require identical load segments before using a separate, unstripped
     # symbol table. The diagnostic ELF carries its own symbols.
-    elf=executable if profile else ROOT/'build/symbols.elf'
-    if not profile and list(segments(elf))!=list(segments(executable)):
+    elf=executable if profile or im_control else ROOT/'build/symbols.elf'
+    if not (profile or im_control) and list(segments(elf))!=list(segments(executable)):
         raise ValueError('symbol ELF differs from release')
     d=elf.read_bytes()
     offset=struct.unpack_from('<I',d,32)[0]
@@ -241,7 +245,9 @@ if __name__=='__main__':
     prepare()
     table=symbols()
     (root/'state.bin').unlink(missing_ok=True)
-    result=subprocess.run([ROOT/('build/burst/Vds_soc_burst' if os.getenv('DS_BURST') else 'build/axi/Vds_soc_axi'),root,'--capture-layer0'],cwd=ROOT.parent,
+    binary='build/burst-word/Vds_soc_burst' if word_control else 'build/burst/Vds_soc_burst'
+    print('Simulator',binary if os.getenv('DS_BURST') else 'compact','firmware',executable.name,flush=True)
+    result=subprocess.run([ROOT/(binary if os.getenv('DS_BURST') else 'build/axi/Vds_soc_axi'),root,'--capture-layer0'],cwd=ROOT.parent,
                           stderr=subprocess.PIPE if profile else None,text=True,
                           env=dict(os.environ,DS_LIMIT='2500000000'))
     if profile:print(result.stderr,file=sys.stderr,end='')

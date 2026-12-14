@@ -52,10 +52,15 @@ if __name__ == '__main__':
     banks = [r for r in macros if r['instance'].endswith('.vector_bank')]
     if len(banks)!=4 or any((r['depth'],r['width'],r['write_granularity'])!=(1024,128,16) for r in banks):
         raise ValueError('expected four masked vector banks')
+    with Path(__file__).with_name('memories.csv').open() as manifest:
+        expected = list(csv.DictReader(manifest))
+    actual = [{k: str(v) for k,v in r.items()} for r in rows]
     with (BUILD/'memories.csv').open('w') as f:
         writer = csv.DictWriter(f, fieldnames=rows[0], lineterminator='\n')
         writer.writeheader()
         writer.writerows(rows)
+    if actual != expected:
+        raise ValueError('hierarchy differs from flow/memories.csv, inspect build/memories.csv')
     for kind in ('ds_sram_dp', 'ds_sram_sp', 'ds_rf', 'ds_rom'):
         bits = [row['bits'] for row in rows if row['wrapper'] == kind]
         print(f'{kind}: {len(bits)} instances, {sum(bits):,} logical bits')

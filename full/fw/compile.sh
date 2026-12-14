@@ -2,15 +2,17 @@
 set -eu
 # Run from full/. Small uses the same firmware and all 40 layers.
 strip=-Wl,--strip-all
+cpu=generic_rv32+m+c
 case "$1" in
   small) defs=-DREDUCED ;;
   probe) defs=-DPROBE ;;
   moe-probe) defs=-DMOE_PROBE ;;
   profile) defs=-DDS_PROFILE_PHASES ; strip= ;;
+  im-control) defs= ; strip= ; cpu=generic_rv32+m ;;
   symbols) defs= ; strip= ;;
   release) defs= ;;
   *) exit 2 ;;
 esac
-"${PYTHON:-build/venv/bin/python}" -m ziglang cc -target riscv32-freestanding -mcpu=generic_rv32+m \
+"${PYTHON:-build/venv/bin/python}" -m ziglang cc -target riscv32-freestanding -mcpu="$cpu" \
   -ffreestanding -fno-builtin -fno-stack-protector -ffp-contract=off -O3 -g0 $strip -Wl,-T,fw/link.ld \
   $defs fw/main.c -o build/"$1".elf
