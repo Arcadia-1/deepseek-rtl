@@ -12,7 +12,7 @@ chip: lint build/release.elf cache-test store-test dense-test bridge-test bridge
 .PHONY: bridge-proof
 bridge-proof: | build
 	yosys -ql build/axi-proof.log tests/axi_contract.ys
-	grep 'SAT proof finished' build/axi-proof.log
+	@test "$$(grep -Fc 'SAT proof finished - no model found: SUCCESS!' build/axi-proof.log)" -eq 1
 build:
 	mkdir -p build
 env: | build
@@ -34,20 +34,22 @@ $(SIM): $(RTL) $(ROM) sim/ram.cpp | build
 	verilator --cc --exe --build -j 4 -O3 $(SIM_FLAGS) --top-module ds_soc -Mdir build/obj $(RTL) "$(CURDIR)/sim/ram.cpp" >build/cc.log 2>&1 || { tail -40 build/cc.log; exit 1; }
 $(AXI): $(RTL) $(ROM) sim/axi.cpp tests/halt.hpp | build
 	verilator --cc --exe --build -j 4 -O3 $(SIM_FLAGS) --top-module ds_soc_axi -Mdir build/axi $(RTL) "$(CURDIR)/sim/axi.cpp" >build/axi-cc.log 2>&1 || { tail -40 build/axi-cc.log; exit 1; }
-smoke: $(SIM) build/small.elf
+.PHONY: quality-test
+quality-test:
+	$(PYTHON) tests/quality_test.py
+smoke: quality-test $(SIM) build/small.elf
 	$(PYTHON) tests/fixture.py
 	cd .. && DS_LOGITS=64 DS_STALL=1 DS_LIMIT=1200000000 full/$(SIM) full/build/small >full/build/tokens.log 2>full/build/small.log || { tail -20 full/build/small.log; exit 1; }
 	$(PYTHON) tests/check.py
-	$(PYTHON) tests/quality_test.py
 	$(PYTHON) tests/quality.py build/small/math.f32 build/small/logits.f32 --vocab 64
 bridge-test: | build
 	iverilog -g2012 -s axi_bridge_test -o build/bridge $(MEM) rtl/ds_axi_bridge.sv rtl/ds_weight_map.sv tests/axi_bridge.sv
 	vvp build/bridge
 synth: | build
-	cd .. && yosys -ql full/build/synthesis.log full/scripts.ys >full/build/synth-errors.log 2>&1 || { tail -30 build/synthesis.log; exit 1; }
+	cd .. && yosys -ql full/build/synthesis.log full/scripts.ys >full/build/synth-errors.log 2>&1 || { tail -30 full/build/synthesis.log; exit 1; }
 	cat build/stat.txt
 axi-synth: | build
-	cd .. && yosys -ql full/build/axi-synthesis.log full/axi.ys >full/build/axi-errors.log 2>&1 || { tail -30 build/axi-synthesis.log; exit 1; }
+	cd .. && yosys -ql full/build/axi-synthesis.log full/axi.ys >full/build/axi-errors.log 2>&1 || { tail -30 full/build/axi-synthesis.log; exit 1; }
 	cat build/axi-stat.txt
 audit: build/release.elf
 	$(PYTHON) deploy/run.py audit --root build
@@ -95,6 +97,8 @@ $(BURST): $(RTL) $(ROM) sim/axi.cpp tests/halt.hpp | build
 	verilator --cc --exe --build -j 4 -O3 $(SIM_FLAGS) -CFLAGS -DDS_BURST --top-module ds_soc_burst -Mdir build/burst $(RTL) "$(CURDIR)/sim/axi.cpp" >build/burst-cc.log 2>&1 || { tail -25 build/burst-cc.log; exit 1; }
 .PHONY: halt-test
 halt-test: $(AXI) $(BURST)
+	iverilog -g2012 -s host_output_test -o build/host-output rtl/ds_host_output.sv tests/host_output.sv
+	vvp build/host-output
 	cd .. && full/$(AXI) --halt-test
 	cd .. && full/$(BURST) --halt-test
 .PHONY: burst-check
@@ -110,9 +114,9 @@ structural: | build
 	$(PYTHON) flow/memory.py
 burst-proof: | build
 	yosys -ql build/stream-proof.log tests/stream_contract.ys
-	grep 'SAT proof finished' build/stream-proof.log
+	@test "$$(grep -Fc 'SAT proof finished - no model found: SUCCESS!' build/stream-proof.log)" -eq 2
 burst-synth: | build
-	cd .. && yosys -ql full/build/burst-synthesis.log full/burst.ys >full/build/burst-errors.log 2>&1 || { tail -24 build/burst-synthesis.log; exit 1; }
+	cd .. && yosys -ql full/build/burst-synthesis.log full/burst.ys >full/build/burst-errors.log 2>&1 || { tail -24 full/build/burst-synthesis.log; exit 1; }
 	cat build/burst-stat.txt
 style:
 	verible-verilog-lint --ruleset=none --rules=always-comb,always-ff-non-blocking,case-missing-default,explicit-parameter-storage-type,forbid-defparam,generate-label,module-filename,no-tabs,no-trailing-spaces ../rtl/*.sv rtl/*.sv

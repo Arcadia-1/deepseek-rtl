@@ -74,13 +74,21 @@ module ds_soc_burst #(
     wire [39:0] stream_base, stream_length;
     wire  bad = |fault || cfg_error || burst_fault;
     logic core_rst_n;
-    wire  clear = fault_clear && quiescent && burst_idle && (bad || core_halted || trap);
+    wire [31:0] core_id, core_progress;
+    wire held, core_ready;
+    wire  clear = fault_clear && !held && quiescent && burst_idle && (bad || core_halted || trap);
     assign fault_irq = bad || (core_rst_n && (trap || (core_halted && |core_status)));
     assign halted = bad || (core_rst_n && core_halted);
     assign status=cfg_error ? 32'h306 : |fault ? (32'h300 | {29'b0,fault}) :
                   burst_fault ? 32'h307 : core_rst_n ? core_status : 32'd0;
     wire issue = core_rst_n && !bad && !core_halted && !trap;
-    assign token_valid = issue && core_valid;
+    ds_host_output host (
+        .clk(clk), .rst_n(rst_n), .clear(clear), .core_rst_n(core_rst_n), .issue(issue),
+        .core_id(core_id), .core_progress(core_progress), .core_valid(core_valid),
+        .core_ready(core_ready), .held(held),
+        .token_id(token_id), .token_valid(token_valid), .token_ready(token_ready),
+        .progress(progress)
+    );
     // Synchronous reset input. Register distribution, including soft restart.
     always_ff @(posedge clk) core_rst_n <= rst_n && running && !bad && !clear;
 
@@ -142,9 +150,9 @@ module ds_soc_burst #(
         .weight_span(weight_span),
         .weight_data(weight_data),
         .weight_bytes(weight_bytes),
-        .token_id(token_id),
-        .token_ready(token_ready),
-        .progress(progress),
+        .token_id(core_id),
+        .token_ready(core_ready),
+        .progress(core_progress),
         .trap(trap)
     );
     ds_axi_stream #(.Outstanding(Outstanding)) prefetch (

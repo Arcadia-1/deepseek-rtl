@@ -11,27 +11,27 @@ module ds_quant (
     output logic finished,
     output logic [71:0] word
 );
-    function automatic [32:0] rne(input logic [32:0] a, input logic [5:0] cut);
-        logic [32:0] trunc, low, half;
+    function automatic [33:0] rne(input logic [33:0] a, input logic [5:0] cut);
+        logic [33:0] trunc, low, half;
         begin
             trunc = a >> cut;
-            low   = a & ((33'd1 << cut) - 1'b1);
-            half  = 33'd1 << (cut - 1'b1);
-            rne   = trunc + {32'd0, cut != 0 && (low > half || (low == half && trunc[0]))};
+            low   = a & ((34'd1 << cut) - 1'b1);
+            half  = 34'd1 << (cut - 1'b1);
+            rne   = trunc + {33'd0, cut != 0 && (low > half || (low == half && trunc[0]))};
         end
     endfunction
-    logic [32:0] mag, value, bf, peak;
+    logic [33:0] mag, value, bf, peak;
     logic [5:0] cut, scale;
     logic [4:0] p0, p1, p2, read_pos, pack_pos;
     logic [2:0] pipe, signs;
     logic writing, reading, drain, scan, pack_valid;
     logic [55:0] packed_low;
-    wire  [ 5:0] lead = ds_pkg::msb64({31'd0, mag});
-    wire  [ 5:0] high = ds_pkg::msb64({31'd0, peak});
+    wire  [ 5:0] lead = ds_pkg::msb64({30'd0, mag});
+    wire  [ 5:0] high = ds_pkg::msb64({30'd0, peak});
     wire  [ 5:0] base = high > 10 ? high - 6'd8 : 6'd2;
-    wire  [33:0] element;
+    wire  [34:0] element;
     ds_rf #(
-        .Width(34),
+        .Width(35),
         .Depth(64)
     ) samples (
         .clk(clk),
@@ -44,14 +44,14 @@ module ds_quant (
     );
 
     // E4M3FN. Subnormals and exponent field one have identical spacing.
-    wire [5:0] pos_plus_six = ds_pkg::msb64({31'd0, element[32:0]}) + 6'd6;
+    wire [5:0] pos_plus_six = ds_pkg::msb64({30'd0, element[33:0]}) + 6'd6;
     logic [5:0] spacing;
-    logic [33:0] sample_q;
-    logic [32:0] mant;
+    logic [34:0] sample_q;
+    logic [33:0] mant;
     logic [5:0] biased_exp;
     logic nonzero, negative, convert_valid, round_valid;
     logic [4:0] convert_pos, round_pos;
-    wire [32:0] code = ({27'b0, biased_exp} << 3) + mant;
+    wire [33:0] code = ({28'b0, biased_exp} << 3) + mant;
     wire [7:0] encoded = {negative, !nonzero ? 7'd0 : code > 126 ? 7'd126 : code[6:0]};
 
     always_ff @(posedge clk) begin
@@ -74,7 +74,8 @@ module ds_quant (
             p0 <= pos;
             p1 <= p0;
             p2 <= p1;
-            if (push) mag <= sample[33] ? -sample[32:0] : sample[32:0];
+            // -512 and RNE to +512 require bit 33 even for positive magnitudes.
+            if (push) mag <= sample[33] ? -$unsigned(sample) : $unsigned(sample);
             if (pipe[0]) begin
                 value <= mag;
                 cut   <= lead > 7 ? lead - 6'd7 : 0;
@@ -87,7 +88,7 @@ module ds_quant (
                 writing <= !writing;
             end
             if (drain) begin
-                scale <= base + {5'd0, peak > (33'd448 << base)};
+                scale <= base + {5'd0, peak > (34'd448 << base)};
                 scan <= 1;
                 read_pos <= 0;
             end else if (scan) begin
@@ -103,10 +104,10 @@ module ds_quant (
             round_valid <= convert_valid;
             round_pos <= convert_pos;
             biased_exp <= spacing-scale;
-            mant <= spacing < 9 ? sample_q[32:0] << (6'd9-spacing) :
-                    rne(sample_q[32:0],spacing-6'd9);
-            nonzero <= |sample_q[32:0];
-            negative <= sample_q[33];
+            mant <= spacing < 9 ? sample_q[33:0] << (6'd9-spacing) :
+                    rne(sample_q[33:0],spacing-6'd9);
+            nonzero <= |sample_q[33:0];
+            negative <= sample_q[34];
             emit <= round_valid && (&round_pos[2:0]);
             finished <= round_valid && (&round_pos);
             if (round_valid) begin
