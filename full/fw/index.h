@@ -10,8 +10,11 @@ static volatile u32 *slot_at(int src,int index){
     return (volatile u32*)(uintptr_t)(0x10000000u+slot_offset(index));
 }
 
-static float iq[IH*ID],iw[IH],ik[ID],gather[KEEP][D];
+static float iq[IH*ID],ik[ID];
+#ifndef DS_PREFILL
+static float iw[IH],gather[KEEP][D];
 static unsigned char candidate[(MAXLEN+BS-1)/BS];
+#endif
 static int chosen[KEEP];
 typedef struct {float score;int idx;} Hit;
 static Hit positions[KEEP],blocks[BLOCKS];

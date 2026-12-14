@@ -81,7 +81,7 @@ int main(int argc,char **argv)try{
 #ifdef DS_BURST
     struct Read {uint64_t addr,due; unsigned beats,width;};
     std::deque<Read> queue;
-    uint64_t beats=0,bursts=0,peak=0,gaps=0,first=UINT64_MAX,last=0;
+    uint64_t burst_bytes=0,beats=0,bursts=0,peak=0,gaps=0,first=UINT64_MAX,last=0;
     t.w_axi_arready=t.w_axi_rvalid=t.w_axi_rlast=t.w_axi_rresp=0;
 #endif
     t.clk=0;t.rst_n=0;t.m_axi_rvalid=0;t.m_axi_bvalid=0;
@@ -125,14 +125,20 @@ int main(int argc,char **argv)try{
     };
     std::vector<Boundary> boundaries;
 #ifndef DS_BURST
-    constexpr uint64_t bursts=0,beats=0,first=0,last=0;
+    constexpr uint64_t burst_bytes=0,bursts=0,beats=0,first=0,last=0;
 #endif
     uint32_t previous=~0u;
     const char *columns=std::getenv("DS_LOGITS");
     std::ofstream logits;
+    unsigned vocab=129280;
     if(columns){
-        if(std::string(columns)!="129280" || snapshot)
-            throw std::runtime_error("AXI logit export requires DS_LOGITS=129280 and release firmware");
+        uint32_t hidden;
+        std::memcpy(&hidden,at(0x05800008u),4);
+#ifdef DS_PREFILL_TEST
+        if(hidden==32)vocab=64;
+#endif
+        if((hidden!=5120 && vocab!=64) || std::string(columns)!=std::to_string(vocab) || snapshot)
+            throw std::runtime_error("logit trace requires a matching firmware image and vocabulary");
         logits.open(std::string(argv[1])+"/logits.f32",std::ios::binary);
         if(!logits)throw std::runtime_error("cannot create logit trace");
     }
@@ -203,22 +209,46 @@ int main(int argc,char **argv)try{
         if(t.token_valid && t.token_ready){
             if(columns){
                 // Sample committed write-through RAM on the token handshake.
-                for(unsigned pos=0;pos<129280*4;pos+=4096){
+                for(unsigned pos=0;pos<vocab*4;pos+=4096){
                     auto page=pages.find((0x05400000u+pos)>>12);
                     if(page==pages.end())throw std::runtime_error("missing logit page");
-                    unsigned left=129280*4-pos;
+                    unsigned left=vocab*4-pos;
                     logits.write(reinterpret_cast<const char*>(page->second.data()),left<4096?left:4096);
                 }
                 logits.flush();
                 if(!logits)throw std::runtime_error("logit export failed");
             }
+#ifdef DS_PREFILL_TEST
+            // Read only the architecturally committed prefix of the four
+            // compressed stores at the first output, never DUT state.
+            if(columns && vocab==64 && !tokens){
+                uint32_t plen;
+                std::memcpy(&plen,at(0x05800000u),4);
+                if(!plen || plen>64)throw std::runtime_error("bad reduced prompt size");
+                std::ofstream kv(std::string(argv[1])+"/prefix.bin",std::ios::binary);
+                for(unsigned src=0;src<4;src++){
+                    uint64_t start=uint64_t(16+2*src)<<28;
+                    for(unsigned j=0;j<(src==3?plen:plen/2);j++){
+                        auto p=start+512*j;
+                        if(!pages.count(p>>12))throw std::runtime_error("missing KV page");
+                        kv.write(reinterpret_cast<const char*>(at(p)),512);
+                    }
+                }
+                kv.close();
+                if(!kv)throw std::runtime_error("KV prefix export failed");
+            }
+#endif
+            if(profile || columns)
+                std::cerr<<"TOKEN_TIMING index="<<tokens<<" cycles="<<(n+1)
+                         <<" beats="<<beats<<" bytes="<<burst_bytes<<" reads="<<reads
+                         <<" writes="<<writes<<" lite_weights="<<weight_reads<<"\n";
             std::cout<<"TOKEN "<<t.token_id<<std::endl;tokens++;
         }
         t.clk=1;t.eval();t.clk=0;
 #ifdef DS_BURST
         if(take_r){
             t.w_axi_rvalid=0;
-            last=n;beats++;queue.front().addr+=queue.front().width;
+            last=n;beats++;burst_bytes+=queue.front().width;queue.front().addr+=queue.front().width;
             if(--queue.front().beats==0)queue.pop_front();
         }
 #endif

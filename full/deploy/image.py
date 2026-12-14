@@ -140,7 +140,7 @@ def emit(args):
     for file in ('memory.txt','axi.txt','axi.json','map.cfg'):(out/file).unlink(missing_ok=True)
     source=Shards(args.headers or args.raw,bool(args.headers))
     ids,lookup=text_inputs(args.raw,args.prompt)
-    emit_image(out,source,ids,lookup,args.new,headers=args.headers)
+    emit_image(out,source,ids,lookup,args.new,headers=args.headers,prefill=getattr(args,"prefill",False))
     if not args.headers:
         from physical import manifest
         data=manifest(out)
@@ -151,7 +151,7 @@ def emit(args):
             else:lines.append(f"R {entry['addr']} {Path(entry['file']).name}")
         (out/'axi.txt').write_text('\n'.join(lines)+'\n')
 
-def emit_image(out,source,ids,lookup,new,*,headers=False,small=False):
+def emit_image(out,source,ids,lookup,new,*,headers=False,small=False,prefill=False):
     plan=out/"memory.txt"
     if not ids or new<1 or len(ids)+new>(64 if small else 1048576):
         raise ValueError(f'{len(ids)} prompt + {new} generated outside compiled context')
@@ -166,7 +166,8 @@ def emit_image(out,source,ids,lookup,new,*,headers=False,small=False):
     add(0x5100000,'map.bin',np.array(lookup,dtype='<u4').tobytes())
     add(0x5200000,'hash.bin',multipliers(max(lookup)+1).tobytes()+np.array(primes,dtype='<u4').tobytes())
     add(0x20000000,'rope.bin',rotary(8 if small else 64,len(ids)+new))
-    fw=ROOT/'build'/('small.elf' if small else 'release.elf')
+    name=('small-prefill' if small else 'prefill') if prefill else ('small' if small else 'release')
+    fw=ROOT/'build'/(name+'.elf')
     for name,addr,blob in segments(fw):
         add(addr,name,blob)
     for slot,p in source.mapping.items():mem.append(f'W {slot} {p}')
@@ -191,6 +192,7 @@ if __name__=='__main__':
     p.add_argument('--out',type=Path,required=True)
     p.add_argument('--raw',type=Path);p.add_argument('--headers',type=Path)
     p.add_argument('--prompt',default='你好，请介绍自己。');p.add_argument('--new',type=int,default=16)
+    p.add_argument('--prefill',action='store_true',help='requires ds_soc_burst with Prefill=1')
     args=p.parse_args()
     if not args.raw:p.error('--raw is required')
     emit(args)

@@ -249,10 +249,34 @@ static void moe(const Layer*l,const float*x,float*y){
     if(err)stop(0x100|err);
 }
 
+#ifdef DS_PREFILL
+// Every context owns its scores, candidate mask and retrieved vectors until
+// the next index-source layer. The causal ring and compression pairs stay
+// sequence-local and are updated in increasing position order.
+enum { Tile = 4 };
+typedef struct {
+    float streams[4*H], input[H], output[H], query[N*D], rank[Q], heads[N*D], reduced[G*O];
+    float local_kv[D], before[4], after[4], mixing[4][4], index_weight[IH];
+    float retrieved[KEEP][D];
+    unsigned char candidates[(MAXLEN+BS-1)/BS];
+} TokenContext;
+static TokenContext context[Tile] __attribute__((aligned(64)));
+static float *residual,*x,*y,*q,*qr,*o,*low,*pre,*post,(*comb)[4],*iw,(*gather)[D];
+static unsigned char *candidate;
+static void bind_token(int t){
+    TokenContext *c=&context[t];
+    residual=c->streams; x=c->input; y=c->output; q=c->query;
+    qr=c->rank; o=c->heads; low=c->reduced;
+    pre=c->before; post=c->after; comb=c->mixing;
+    iw=c->index_weight; gather=c->retrieved; candidate=c->candidates;
+}
+#else
 static float residual[4*H], x[H], y[H], q[N*D], qr[Q], o[N*D], low[G*O];
+static float pre[4],post[4],comb[4][4];
+#endif
 static float window[40][WIN][D];
 static float pending[3][D], gate0[3][D], tmp[D], gate1[D];
-static float pre[4],post[4],comb[4][4],eg_in[24*EG],eg_out[5*H];
+static float eg_in[24*EG],eg_out[5*H];
 // RAM scratch region visible to a system debugger after each token.
 #define logits ((volatile float*)0x05400000u)
 _Static_assert(0x05400000u+V*sizeof(float)<=0x05800000u,"logits overlap prompt");
@@ -359,25 +383,36 @@ static void compress(const Layer*l,int pos,int src){
     norm(tmp,D,l->cn);
     write_cache(l,src,pos>>pair,pos-pair);
 }
-static void attention(const Layer*l,int layer,int pos){
+static int source_id(int layer){
+    return layer<2?-1:layer<8?0:layer<14?1:layer<20?2:3;
+}
+static int compressed_count(int src,int pos){
+    return src<0?0:(pos+1)/(src==3?1:2);
+}
+static int updates_index(int layer){
+    return layer==2||layer==8||layer==14||layer==20||
+           layer==24||layer==28||layer==32||layer==36;
+}
+static void prepare_attention(const Layer*l,int layer,int pos){
     PHASE(3);
-    int src=layer<2?-1:layer<8?0:layer<14?1:layer<20?2:3;
-    int local=pos+1<WIN?pos+1:WIN;
-    int count=src<0?0:(pos+1)/(src==3?1:2);
-    int index_source=layer==2||layer==8||layer==14||layer==20||
-                     layer==24||layer==28||layer==32||layer==36;
+    int src=source_id(layer),count=compressed_count(src,pos);
+    int index_source=updates_index(layer);
     if(index_source && count>KEEP)linear(l->iw,x,iw,IH,H,BF16,1);
     if(layer==2||layer==8||layer==14||layer==20)compress(l,pos,src);
     PHASE(4);quant8(x,H);
-    PHASE(5);linear(l->qa,x,qr,Q,H,FP8,1);
+}
+static void prepare_query(const Layer*l,int layer,int pos){
+    int src=source_id(layer),count=compressed_count(src,pos);
+    int index_source=updates_index(layer);
     PHASE(2);norm(qr,Q,l->qn);
     PHASE(4);quant8(qr,Q);
     PHASE(3);
     if(index_source)select_slots(l,layer,src,pos,count);
+}
+static void attention_heads(const Layer*l,int layer,int pos,float*w){
+    int src=source_id(layer),count=compressed_count(src,pos);
     if(count>KEEP)count=KEEP;
-    PHASE(6);linear(l->qb,qr,q,N*D,Q,FP8,1);
-    float *w=window[layer][pos%WIN];
-    PHASE(7);linear(l->kv,x,w,D,H,FP8,1);
+    int local=pos+1<WIN?pos+1:WIN;
     PHASE(2);norm(w,D,l->kn);
     PHASE(8);rotate(w,D,pos,src>=0,0);
     PHASE(4);quant8(w,D);
@@ -408,6 +443,16 @@ static void attention(const Layer*l,int layer,int pos){
         rotate(res,D,pos,src>=0,1);
     }
     PHASE(4);quant8(o,N*D);
+}
+#ifndef DS_PREFILL
+static void attention(const Layer*l,int layer,int pos){
+    prepare_attention(l,layer,pos);
+    PHASE(5);linear(l->qa,x,qr,Q,H,FP8,1);
+    prepare_query(l,layer,pos);
+    PHASE(6);linear(l->qb,qr,q,N*D,Q,FP8,1);
+    float *w=window[layer][pos%WIN];
+    PHASE(7);linear(l->kv,x,w,D,H,FP8,1);
+    attention_heads(l,layer,pos,w);
     PHASE(9);
     for(int g=0;g<G;g++){
         const int width=N*D/G;
@@ -417,13 +462,29 @@ static void attention(const Layer*l,int layer,int pos){
     PHASE(4);quant8(low,G*O);
     PHASE(10);linear(l->ob,low,y,H,G*O,FP8,1);
 }
-static int step(int pos,int need_logits){
+#endif
+static void embed(int pos){
     const Model*m=MODEL;
     for(int j=0;j<H;j++){
         float e=bload(m->embedding.w,seq[pos]*H+j);
         for(int i=0;i<4;i++)residual[i*H+j]=e;
     }
     for(int i=0;i<4;i++)pre[i]=i==0;
+}
+static int predict(void){
+    const Model*m=MODEL;
+    PHASE(15);
+    collapse();norm(x,H,m->norm);linear(m->head,x,(float*)logits,V,H,BF16,0);
+    int best=0;
+    for(int j=1;j<V;j++) if(logits[j]>logits[best])best=j;
+    return best;
+}
+#ifdef DS_PREFILL
+#include "prefill.h"
+#else
+static int step(int pos,int need_logits){
+    const Model*m=MODEL;
+    embed(pos);
     for(int i=0;i<LAYERS;i++){
         IO[3]=(pos<<8)|i;
 #ifdef DS_PROFILE_PHASES
@@ -440,13 +501,9 @@ static int step(int pos,int need_logits){
         moe(l,x,y);
         PHASE(11);expand();
     }
-    if(!need_logits)return 0;
-    PHASE(15);
-    collapse();norm(x,H,m->norm);linear(m->head,x,(float*)logits,V,H,BF16,0);
-    int best=0;
-    for(int j=1;j<V;j++) if(logits[j]>logits[best])best=j;
-    return best;
+    return need_logits ? predict() : 0;
 }
+#endif
 __attribute__((section(".start"),noreturn)) void _start(void){
     int plen=INFO[0],gen=INFO[1];
     if(INFO[2]!=H || plen<1 || gen<1 || plen>MAXLEN || gen>MAXLEN || plen+gen>MAXLEN)stop(1);
@@ -472,12 +529,24 @@ __attribute__((section(".start"),noreturn)) void _start(void){
     for(int j=0;j<H;j++)IO[1]=bits(y[j])>>16;
     stop(0);
 #endif
-    for(int pos=0;pos<plen+gen-1;pos++){
+#ifdef DS_PREFILL
+    if(IO[40]!=Tile)stop(0x122);
+#endif
+    for(int pos=0;pos<plen+gen-1;){
+#ifdef DS_PREFILL
+        // Never speculate on a token that has not been selected yet.
+        int n=pos<plen ? plen-pos : 1;
+        if(n>Tile)n=Tile;
+        int next=step_tile(pos,n,pos+n>=plen);
+        pos+=n;
+#else
         int next=step(pos,pos+1>=plen);
-        if(pos+1<plen)continue;
+        pos++;
+#endif
+        if(pos<plen)continue;
         IO[1]=next;
         if(next==1)break;
-        seq[pos+1]=next;
+        seq[pos]=next;
     }
     stop(0);
 }

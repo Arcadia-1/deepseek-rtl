@@ -5,6 +5,8 @@ strip=-Wl,--strip-all
 cpu=generic_rv32+m+c
 case "$1" in
   small) defs=-DREDUCED ;;
+  small-prefill) defs="-DREDUCED -DDS_PREFILL" ;;
+  prefill) defs=-DDS_PREFILL ;;
   probe) defs=-DPROBE ;;
   moe-probe) defs=-DMOE_PROBE ;;
   profile) defs=-DDS_PROFILE_PHASES ; strip= ;;

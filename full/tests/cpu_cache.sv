@@ -8,6 +8,8 @@ module cpu_cache_test;
     reg [31:0] wdata=0,ram_rdata=0;
     wire cpu_ready,ram_valid;
     wire [31:0] cpu_data;
+    logic invalidate=0;
+    logic [11:0] invalidate_index=0;
     ds_cpu_cache dut(.*);
     always #5 clk=~clk;
     task tick;

@@ -1,6 +1,7 @@
 // Dual-port integration. Matrix payloads use independent AXI4 INCR bursts.
 // CPU, scalar weights and scale reads retain their own AXI4-Lite interface.
 module ds_soc_burst #(
+    parameter bit Prefill = 0,
     parameter bit Line64 = 1,
     parameter integer Outstanding = 16,
     parameter integer CacheBits  = ds_pkg::CacheIndexBits
@@ -120,7 +121,7 @@ module ds_soc_burst #(
     localparam integer ReadBits = Line64 ? 64 : 32;
     wire [ReadBits-1:0] fill_data = ReadBits'(ram_rdata >> (!Line64 && ram_addr[2] ? 32 : 0));
     ds_soc #(
-        .Line64(Line64),
+        .Prefill(Prefill), .Line64(Line64),
         .CacheBits (CacheBits),
         .DenseLanes(32)
     ) core (

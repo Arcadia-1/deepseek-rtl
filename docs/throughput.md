@@ -1,6 +1,6 @@
 # Bandwidth and multi-token execution
 
-The integrated ICsprout55 v2 burst subsystem has one 256-bit read channel, one active token and a 250 MHz timing target. The 100 MHz baseline and 500 MHz stretch target are evaluated separately. No frequency, memory efficiency or token rate in this note is a silicon measurement.
+The integrated ICsprout55 v2 burst subsystem has one 256-bit read channel, one active decode position per sequence and a 250 MHz timing target. The 100 MHz baseline and 500 MHz stretch target are evaluated separately. No frequency, memory efficiency or token rate in this note is a silicon measurement.
 
 ## Single-stream decode
 
@@ -26,10 +26,25 @@ python3 full/deploy/traffic.py --mhz 250 --efficiency 0.8 --prefill --tokens 100
 python3 full/deploy/traffic.py --mhz 500 --channels 8 --tokens 8 --tile 8 --routes disjoint
 ```
 
-## RTL boundary and remaining integration
+## Four-position causal schedule
+
+The [burst top](../full/rtl/ds_soc_burst.sv) with `Prefill=1` pairs the [projection DMA](../full/rtl/ds_projection_dma.sv) with the [layer scheduler](../full/fw/prefill.h). Execute up to four already known prompt positions through each layer before advancing. Each position owns its residual streams, mixing coefficients, retrieval mask and selected vectors. Consume compression pairs in sequence order, limit every search to the current position's prefix, and publish local KV in order just before the corresponding query. A later position must never overwrite an older ring entry still needed by an earlier query. Each expert selection, dispatch and accumulation stays per position. Only the last prompt position produces logits. Decode always waits for the preceding token.
+
+The five FP8 attention projections (Q-A, Q-B, KV, grouped O-A and O-B) account for 5,064,622,080 weight bytes per position over all 40 layers. A tile fetches that subset once. With P prompt positions the five-category payload falls by (P − ceil(P / 4)) × 5,064,622,080 bytes. For 1,000 prompt positions it falls from 10.88554 TB to 7.08708 TB, about 34.9%. The single-stream decode bound is unchanged. At 80% useful bandwidth on one channel it is 0.524 tokens/s at 250 MHz and 1.05 tokens/s at 500 MHz, before overhead.
+
+```sh
+python3 full/deploy/traffic.py --mhz 250 --efficiency 0.8 --prefill --tokens 1000 --projection-dma
+make -C full prefill-structural prefill-test
+```
+
+The three companion engines add 399,360 logical SRAM bits in 15 banks, 96 FP8 lanes, private reduction trees and control. One RAM port serializes activation fetch and writeback. The CPU stalls during each projection, and the shared weight bus, scale arbitration, SRAM latency and high-fanout control all affect throughput. Compare identical prompts, clock constraints, memory latencies and output lengths. Report cycles and elapsed time to first token, inter-token intervals, accepted burst bytes, Lite reads/writes, routed area, slow-corner slack and activity-based energy per token. Reject a promotion on any numerical mismatch. Require a demonstrated end-to-end prefill benefit within the area and power budget and review decode regressions separately. A reduction in bytes alone is insufficient.
+
+[The differential test](../full/tests/prefill.py) compares all generated logits and compressed prefix records byte for byte on reduced 40-layer models. It checks an independent numerical reference on the short case, suffix invariance, ring wrap, sparse selection, tail masks, progress, and exact aligned burst savings. The full-width checkpoint and timing tests remain separate.
+
+## Expert and channel scaling still required
 
 [ds_token_tile](../rtl/ds_token_tile.sv) broadcasts one weight packet to T activation rows. Each row has its own activation scales, exact reductions and Q24 accumulator. Present all rows on the same take edge with one shared row_end. The wide MoE engine uses T=1. The [tile regression](../full/tests/token_tile.sv) holds total work fixed at eight rows and expects 104, 26 and 13 accepted packets for T=1, 4 and 8 in each format. This measures packet demand at the arithmetic input. The current external DMA still handles one sequence.
 
 For system integration, group rows by layer and expert, gather T activation rows in independently addressed banks and retain a token-to-slot map. Mask inactive slots at writeback. Keep separate routing coefficients, quantizer state and causal KV positions per sequence. Dispatch output tiles of 32 rows round-robin across 1, 2, 4 or 8 replicas, each with a private burst reader, response credits, scale store and token tile. Keep all K contributions for an output row on one replica to preserve reduction order. Merge results by sequence, layer, expert and row before the next dependent stage. Drain all replicas on faults. A shared bus behind these readers limits aggregate throughput to its own measured bandwidth.
 
-The dense multi-row path, multi-token scheduler, activation banks, channel replicas and reorder logic remain open. Require end-to-end comparison with serial execution, including expert divergence and short tail tiles, before reporting system speedup.
+Cross-sequence scheduling, shared expert execution, channel replicas and reorder logic remain open. Require end-to-end comparison with serial execution, including expert divergence and short tail tiles, before reporting system speedup.

@@ -36,7 +36,7 @@ make -C full ics55-logic
 
 - `verify` runs lint, structural and formal checks, native tests, both halt regressions, burst and DMA tests, reduced-width inference and standalone MoE regressions including generic gate-level replay.
 - `verify-real` downloads metadata and selected checkpoint ranges and runs the compact and burst comparisons. Both compare all 5,120 MoE outputs with the fresh standalone replay and the historical reference. The burst test reports useful bandwidth and cycle targets separately. The [burst schedule](full/hardware.md#arithmetic-and-schedule) has a theoretical compute floor of 4,915,200 clocks per native MoE layer. This excludes data delivery, scale fills and control overhead.
-- [Bandwidth and batching](docs/throughput.md) covers single-stream decode, prompt processing, and proposed channel scaling. The [token tile](rtl/ds_token_tile.sv) shares weights across activation rows. The integrated SoC still processes one token at a time.
+- [Bandwidth and batching](docs/throughput.md) covers single-stream decode, prompt processing, and proposed channel scaling. The [token tile](rtl/ds_token_tile.sv) shares weights across activation rows. The experimental [causal prefill scheduler](full/fw/prefill.h) and [projection DMA](full/rtl/ds_projection_dma.sv) share five FP8 matrices across up to four known positions on the burst top. Each sequence decodes one generated token at a time. The single-position build serves as the differential control. Run `make -C full prefill-structural prefill-test` on simhost before evaluating this configuration with real weights.
 - [The ICsprout55 flow](full/flow/README.md) defines timing corners, SRAM requirements and the OpenROAD handoff. Benchmark results require the exact commit and raw logs.
 
 ## Full-checkpoint deployment
@@ -56,6 +56,8 @@ Run the executable from the repository root to resolve ROM paths. For a direct c
 ```sh
 DS_PROFILE=1 build/venv/bin/python deploy/run.py burst --root /data/ds1214 --prompt 'Explain sparse attention.' --new 2
 ```
+
+Use `burst --prefill` or `image --prefill` to select the four-position firmware. An exported prefill image requires `ds_soc_burst` with `Prefill=1` and `Line64=1`. This configuration still needs functional, area, timing and full-checkpoint evidence.
 
 [Hardware and boot protocol](full/hardware.md) · [Deployment and official GPU reference](full/README.md) · [Model sources](docs/model-research.md) · [MoE design](docs/design.md)
 

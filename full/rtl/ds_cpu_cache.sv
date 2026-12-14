@@ -1,13 +1,16 @@
 // Direct-mapped, write-through RV32 RAM cache. The look-ahead address
 // only probes the synchronous array. A real request and full physical tag
 // comparison are required before a hit can complete. MMIO and weights bypass it.
-// RAM is exclusively owned by this CPU from reset release to halt.
+// The descriptor engine takes exclusive RAM ownership only after the CPU
+// drains its stores. Each committed DMA write invalidates its indexed row.
 module ds_cpu_cache #(
     parameter bit Line64 = 0,
     parameter integer IndexBits = ds_pkg::CacheIndexBits
 ) (
     input logic clk,
     input logic rst_n,
+    input logic invalidate,
+    input logic [IndexBits-1:0] invalidate_index,
     input logic look_read,
     input logic [IndexBits-1:0] look_index,
     input logic cpu_valid,
@@ -45,9 +48,9 @@ module ds_cpu_cache #(
     end
     logic completed;
     logic [31:0] returned;
-    assign ram_valid = cpu_valid && !clearing && !hit && !completed;
+    assign ram_valid = cpu_valid && !invalidate && !clearing && !hit && !completed;
     wire commit = ram_valid && ram_ready;
-    assign cpu_ready = completed || (cpu_valid && !clearing && hit);
+    assign cpu_ready = !invalidate && (completed || (cpu_valid && !clearing && hit));
     assign cpu_data  = completed ? returned : current_word;
     // A byte/halfword write invalidates the whole slot. Full stores allocate
     // on local acceptance. Posted errors stop the core and reset sweeps all tags.
@@ -55,8 +58,9 @@ module ds_cpu_cache #(
     // belong to another tag and is never inferred from stale probe data.
     wire [Words-1:0] valid_mask = !store ? {Words{1'b1}} : (&strb) ? selected : Words'(0);
     wire [Width-1:0] fill = {valid_mask, tag, store ? {Words{wdata}} : ram_rdata};
-    wire [Rows-1:0] dest = clearing ? sweep : index;
-    wire write_line = clearing || commit;
+    wire [Rows-1:0] inv_row = Rows'(invalidate_index >> (Line64 ? 1 : 0));
+    wire [Rows-1:0] dest = clearing ? sweep : invalidate ? inv_row : index;
+    wire write_line = clearing || invalidate || commit;
     wire [Rows-1:0] look_row = Rows'(look_index >> (Line64 ? 1 : 0));
     ds_sram_sp #(
         .Width(Width),
@@ -66,7 +70,7 @@ module ds_cpu_cache #(
         .en (rst_n && (write_line || look_read)),
         .mask(write_line),
         .addr(write_line ? dest : look_row),
-        .wd (clearing ? {Width{1'b0}} : fill),
+        .wd ((clearing || invalidate) ? {Width{1'b0}} : fill),
         .rd (probe)
     );
     always_ff @(posedge clk) begin
@@ -83,7 +87,7 @@ module ds_cpu_cache #(
             if (commit) returned <= refill_word;
             // Discard ambiguous read-during-write results. If no valid probe
             // is available the normal RAM transaction remains authoritative.
-            probe_valid <= look_read && !clearing && !commit && !ram_valid;
+            probe_valid <= look_read && !invalidate && !clearing && !commit && !ram_valid;
             if (clearing) begin
                 sweep <= sweep + 1'b1;
                 if (&sweep) clearing <= 0;
