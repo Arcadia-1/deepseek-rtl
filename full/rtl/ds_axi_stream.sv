@@ -92,6 +92,23 @@ module ds_axi_stream #(
     assign idle=(state==Idle || state==Failed || state==Drain) && pending==0 && !arvalid;
     assign fault=state==Failed;
 
+`ifdef FORMAL
+    // Only a stop during an active command can turn a response into a
+    // drain. A stop in Idle must never suppress checks on the next command.
+    logic past_active = 0;
+    always @(posedge clk) begin
+        past_active <= rst_n;
+        if (rst_n) begin
+            assert(int'(pending) + int'(arvalid) <= Outstanding);
+            assert(fill <= 32);
+            assert(!(refill && spill && head == tail));
+            if (past_active && $past(state == Stream && received && !stop_issue &&
+                                     (|rresp || rlast != end_burst)))
+                assert(fault);
+        end
+    end
+`endif
+
     always_ff @(posedge clk) begin
         if(!rst_n || (clear && idle)) begin
             state<=Idle;

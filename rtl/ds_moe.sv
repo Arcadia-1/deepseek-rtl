@@ -102,7 +102,7 @@ module ds_moe (
     logic [50:0] remainder;
     logic [3:0] bitpos;
     wire [50:0] trial = {16'd0, score_sum} << bitpos;
-    wire [50:0] raw = {19'd0, scores[expert]};
+    wire [50:0] raw = shared ? 51'd0 : {19'd0, scores[expert]};
 
     // Synchronous memories. Read the next word only when this beat transfers.
     wire [71:0] x_reg, z_reg;
@@ -130,12 +130,23 @@ module ds_moe (
     wire write_y = rounded_valid && is_down;
     wire signed [63:0] combined = proj_bf + (expert == 0 ? 64'sd0 : y_reg);
     wire host_load = state == LOAD && in_valid;
+    wire start_expert = state == REQUEST && req_ready;
+    wire start_down = state == DRAIN && !is_down && finished && {1'b0, z_addr} == f_last;
+    // The output bank has one port. Read the next partial sum one cycle
+    // after retirement, when retired has advanced. Even the shortest W2
+    // row takes four beats. Expert zero initializes every sum from scratch.
+    logic prefetch_y;
+    always_ff @(posedge clk) begin
+        if (!rst_n) prefetch_y <= 0;
+        else prefetch_y <= expert != 0 &&
+            (start_down || (write_y && retired != {h_last, 3'b111}));
+    end
     ds_sram_sp #(
         .Width(72),
         .Depth(640)
     ) inputs (
         .clk(clk),
-        .en (1'b1),
+        .en (rst_n && (x_we || host_load || start_expert || (accept_w && !is_down))),
         .mask(x_we || host_load),
         .addr(x_we ? x_wa : host_load ? beat : next_addr),
         .wd (x_we ? x_wd : {in_scale, in_data}),
@@ -146,10 +157,10 @@ module ds_moe (
         .Depth(288)
     ) hidden (
         .clk(clk),
-        .we (emit),
+        .we (rst_n && emit),
         .wa (z_addr),
         .wd (z_word),
-        .re (1'b1),
+        .re (rst_n && (start_down || (accept_w && is_down))),
         .ra (next_addr[8:0]),
         .rd (z_reg)
     );
@@ -158,7 +169,7 @@ module ds_moe (
         .Depth(5120)
     ) outputs (
         .clk(clk),
-        .en (1'b1),
+        .en (rst_n && (state == READ_Y || write_y || prefetch_y)),
         .mask(write_y),
         .addr(state == READ_Y ? row : retired),
         .wd (combined),
@@ -262,8 +273,7 @@ module ds_moe (
                 IDLE:
                 if (cmd_valid) begin
                     error <= 0;
-                    if (hidden_blocks==0 || hidden_blocks>160 ||
-                        ffn_blocks==0 || ffn_blocks>72) begin
+                    if (!ds_pkg::valid_moe_shape(hidden_blocks, ffn_blocks)) begin
                         done  <= 1;
                         error <= 1;
                     end else begin
@@ -345,7 +355,7 @@ module ds_moe (
                 // One barrier per phase, never one per row. finished refers
                 // to the fourth emitted word of a full 32-activation group.
                 DRAIN:
-                if (!is_down && finished && {1'b0, z_addr} == f_last) begin
+                if (start_down) begin
                     matrix <= W2;
                     row <= 0;
                     state <= FEED;

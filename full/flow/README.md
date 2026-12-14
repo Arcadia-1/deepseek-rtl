@@ -4,7 +4,7 @@ The implementation target is **ICsprout55 v2 SC9T BASIC SVT**. The 667-bit `ds_s
 
 ## Shared Linux worker
 
-Use a clean checkout and record the Git SHA, Yosys/ABC and OpenSTA versions and all return codes. Prerequisites include Python 3.11+, uv, Docker, curl, Yosys with yosys-config, ABC and network access. The historical baseline used Yosys 0.65, Verilator 5.048 and OpenSTA 2.0.17. The new worker requirements are Yosys ≥ 0.71, Verilator ≥ 5.054, Icarus ≥ 13 and Verible (preferred v0.0-4318-g18044dc8). The [container](Dockerfile.sta) builds [OpenSTA 3eb8c695](https://github.com/The-OpenROAD-Project/OpenSTA/commit/3eb8c695ffd3e65eba8ff7c9db072f0cc51351fc) and pinned CUDD from source. Worker qualification is pending.
+Use a clean checkout and record the Git SHA, Yosys/ABC and OpenSTA versions and all return codes. Prerequisites include Python 3.11+, uv, Docker, curl, Yosys with yosys-config, ABC and network access. The historical baseline used Yosys 0.65, Verilator 5.048 and OpenSTA 2.0.17. The [shared worker report](https://github.com/Arcadia-1/deepseek-rtl/issues/22#issuecomment-7715245115) records Yosys 0.71, Verilator 5.054, Icarus 14.0 development and Verible v0.0-4318-g18044dc8 for 1f2b421, with generic replay fixed at 275e83f. Use Yosys ≥ 0.71, Verilator ≥ 5.054 and Icarus ≥ 13. The [container](Dockerfile.sta) builds [OpenSTA 3eb8c695](https://github.com/The-OpenROAD-Project/OpenSTA/commit/3eb8c695ffd3e65eba8ff7c9db072f0cc51351fc) and pinned CUDD from source. Backend qualification is pending.
 
 If Yosys or Verilator is missing, the Linux worker can build both with the optional script below. Use a fresh prefix with CMake ≥ 3.28, C++ compiler, git, gawk, autoconf, make, flex, bison, Python, Perl, help2man, pkg-config, Tcl, zlib, readline, libffi and libfl development packages. Install Icarus and Verible separately.
 
@@ -27,24 +27,35 @@ full/build/venv/bin/python full/flow/timing.py --require 500
 
 Preserve failures at each frequency. The flow saves the CSV before applying the requested gate. Run the two stricter checks separately even when the preceding gate fails. Stop and investigate missing or malformed reports.
 
+For technology-independent checks, `make synth` from the repository root produces the standalone generic replay netlist. `make -C full synth axi-synth burst-synth` generates generic netlists of the three subsystem tops with memories retained. Only the separate ICsprout55 flow below uses process timing libraries.
+
 1. [ics55.py](ics55.py) downloads the pinned [ICsprout55 release](https://github.com/openecos-projects/icsprout55-pdk/releases/tag/v2-2026.10.28) into the ignored build area and checks the archive and three Liberty digests. Review the [official usage terms](https://github.com/openecos-projects/icsprout55-pdk) before use. Keep licensed libraries, views and layouts out of the public repository.
 2. [block.sh](block.sh) checks for the Yosys Brent–Kung LCU map and maps each block once against TT. ABC targets 1,800 ps with BUFX2 drive and 5 fF load. [cells.py](cells.py) excludes X0P5 and CLK-prefixed cells from ordinary logic and audits the resulting cell types. Inspect the actual mapped critical paths, since ABC can restructure the prefix network.
 3. [OpenSTA](block.tcl) analyzes the same block netlist at SS 1.08 V 125 °C, TT 1.20 V 25 °C and FF 1.32 V −40 °C at periods of 10, 4 and 2 ns. The [SDC](block.sdc) uses ideal clocks, setup/hold uncertainties 0.10/0.03 ns, input delays 0.30/0.10 ns, output delays 0.30/−0.05 ns, input transition 0.05 ns and 5 fF load. No false paths or multicycle exceptions are declared.
-4. [timing.py](timing.py) requires all 63 reports for seven blocks, or 72 with dense. It requires setup and hold slack and both TNS reports. Warnings and unconstrained endpoints fail the run, with no constant-pin exceptions. These estimates use default switching activity. Report them separately from activity-based power.
+4. [timing.py](timing.py) requires all nine reports per block in the current run's `completed-blocks.txt`. The six-block subset has 54 reports, either SRAM bundle adds nine, and both together give 72. Missing bundles leave the corresponding timing unqualified. The parser requires setup and hold slack and both TNS reports. Warnings and unconstrained endpoints fail the run. These estimates use default switching activity. Report them separately from activity-based power.
 
 ## Memory integration
 
 The [logical inventory](memories.csv) comes from the burst hierarchy. Regenerate it in `full/build/memories.csv` with `make -C full structural`. The design requests nine single-port SRAMs, two independent-read/write SRAMs, three local register files and two coefficient ROMs. Physical macro counts can differ if a compiler requires tiling. Match one-clock read latency, write priority, mask polarity, collision semantics and both ROM checksums. The vector banks use eight independent 16-bit write enables. A write to the single-port wrapper holds its output. Hidden activations and the stream backlog use independent read/write ports.
 
-To include **32-lane dense**, provide a private directory containing a real `ds_sram_sp.sv` adapter matching [the wrapper](../../rtl/ds_sram_sp.sv) plus memory-only `ss.lib`, `tt.lib` and `ff.lib` views. The adapter must instantiate the actual cells for four 1024 × 128 masked banks and a 1024 × 8 scale bank or their physical tiles. Verify the adapter against RTL before timing.
+Use private, absolute directories for the two SRAM bundles. Each must contain its adapter and memory-only `ss.lib`, `tt.lib` and `ff.lib` views with matching cell names. Verify both adapters against the behavioral wrappers before timing.
+
+| Environment variable | Required adapter and physical organization |
+|---|---|
+| `DS_STREAM_MACROS` | [ds_sram_dp.sv](../../rtl/ds_sram_dp.sv) for a 32 × 256 synchronous 1R1W AXI backlog or equivalent parallel tiles. Support simultaneous reads and writes to different addresses. |
+| `DS_DENSE_MACROS` | [ds_sram_sp.sv](../../rtl/ds_sram_sp.sv) for four 1024 × 128 masked vector banks and a 1024 × 8 scale bank or their physical tiles. |
 
 ```sh
-export DS_DENSE_MACROS=/path/to/authorized/ics55-memory-bundle
-make -C full timing-dense
-full/build/venv/bin/python full/flow/timing.py --dense --require 500
+export DS_STREAM_MACROS=/path/to/authorized/ics55-stream-bundle
+export DS_DENSE_MACROS=/path/to/authorized/ics55-dense-bundle
+make -C full ics55
+full/build/venv/bin/python full/flow/timing.py --stream --dense --require 250
+full/build/venv/bin/python full/flow/timing.py --stream --dense --require 500
 ```
 
-Without this bundle the seven-block run excludes dense and the dedicated dense target fails. Check the binding and macro areas separately. A count of instances and matching cell names cannot establish equivalence. The stand-alone stream and quantizer runs may map local memories to flops and the SiLU ROM to constant logic. They provide early timing estimates only.
+The dedicated `timing-stream` and `timing-dense` make targets require the corresponding bundle and apply the 250 MHz gate. Without a bundle the default run skips that block. There is no flip-flop fallback for the 8,192-bit backlog. Inspect actual bindings and macro areas separately. Instance counts and matching cell names cannot establish equivalence. Quantizer register files may still map to flops and the SiLU ROM to constant logic. These are early estimates.
+
+Area comes from the buffered TT block netlist. Each memory-backed block uses both the standard-cell and memory Liberty files in the same Yosys statistics pass. The flow removes flattening metadata and rejects unknown cell areas, inconsistent block totals and missing power summaries. Confirm the units and each macro area against its authorized views. A write or a disabled read must hold the single-port output. Test gate and expert prefetch, the last accumulator row, row-to-row dense scale reuse and long backpressure with the actual adapters.
 
 ## OpenROAD handoff
 

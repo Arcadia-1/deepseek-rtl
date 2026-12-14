@@ -107,12 +107,12 @@ static void run(unsigned fmt,unsigned k,unsigned rows,bool stalls,bool invalid=f
     check(bool(t.fault)==invalid,"fault");
     t.final();
 }
-static void reject(unsigned fmt,unsigned k,unsigned pushed,unsigned rows){
+static void reject(unsigned fmt,unsigned k,unsigned pushed,unsigned rows,bool concurrent=false){
     Vds_dense t;
     t.clk=0;t.rst_n=0;t.push=t.start=t.ready=t.consume=0;t.eval();tick(t);
     t.rst_n=1;t.fmt=fmt;t.width_k=k;t.nrows=rows;t.push=1;t.x=0x3f80;
     for(unsigned j=0;j<pushed;j++)tick(t);
-    t.push=0;t.start=1;tick(t);
+    t.push=concurrent;t.start=1;tick(t);
     check(t.fault && !t.busy && !t.request && !t.valid,"bad command accepted");
     // A rejected command resets the write pointer. Retry without resetting
     // and retire a complete zero-weight row to check sticky fault handling.
@@ -129,6 +129,7 @@ static void reject(unsigned fmt,unsigned k,unsigned pushed,unsigned rows){
 int main(){
     reject(3,32,32,1);reject(2,32,31,2);reject(1,33,33,1);
     reject(2,0,0,1);reject(0,32,32,0);reject(0,32800,32800,1);
+    reject(2,32768,32769,1);reject(2,32,65568,1);reject(2,32,32,1,true);
     for(unsigned fmt=0;fmt<3;fmt++){
         run(fmt,32,1,false);
         run(fmt,96,65,true);
@@ -136,5 +137,5 @@ int main(){
         run(fmt,32768,2,true);
         run(fmt,32,1,true,true);
     }
-    std::cout<<"PASS dense "<<8*Words<<" lanes: 15 arithmetic + 6 rejection/restart cases, FP32/BF16/FP8, K=32..32768, 32-row scale reuse, stalls, nonfinite faults\n";
+    std::cout<<"PASS dense "<<8*Words<<" lanes: 15 arithmetic + 9 rejection/restart cases, FP32/BF16/FP8, K=32..32768, 32-row scale reuse, stalls, nonfinite faults\n";
 }

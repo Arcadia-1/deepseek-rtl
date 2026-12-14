@@ -87,6 +87,8 @@ module stream_test;
         clear=1; tick(); clear=0;
         if(!fault || idle || !rready) $fatal(1,"undrained response cleared");
         respond(0,1,0); recover();
+        stop_issue=1; tick(); stop_issue=0;
+        if(!idle || fault) $fatal(1,"stop during idle");
         start_read(0,64,32); accept(0,2,5);
         respond(0,0,2);
         if(!fault || idle || ready) $fatal(1,"missing response fault");
@@ -104,8 +106,8 @@ module stream_test;
         if(arvalid) $fatal(1,"credit exceeded");
         request=0;
         for(j=0;j<32;j=j+1) respond({4{64'(10+j)}},j%16==15,0);
-        if(rready) $fatal(1,"FIFO overflow");
         accept(1024,1,5);
+        if(rready) $fatal(1,"FIFO accepted a response while full");
         request=1;
         for(j=0;j<132;j=j+1) begin
             #1;
@@ -116,6 +118,36 @@ module stream_test;
         end
         request=0;
         if(!idle || fault) $fatal(1,"final drain");
+        // Fill the queue, then run simultaneous 256-bit pops and pushes
+        // through two pointer wraps, pausing between response bursts.
+        start_read(0,3072,32); request=0;
+        accept(0,16,5); accept(512,16,5);
+        for(j=0;j<32;j=j+1) respond({4{64'(100+j)}},j%16==15,0);
+        for(i=2;i<6;i=i+1) begin
+            accept(i*512,16,5);
+            request=1;
+            if(i==2) begin
+                #1;
+                if(rready || !ready || data!=={4{64'd100}}) $fatal(1,"full FIFO head");
+                tick(); address=address+32; span=span-32;
+            end
+            for(j=0;j<16;j=j+1) begin
+                #1;
+                if(!ready || fault || data!=={4{64'(100+i*16+j-31)}})
+                    $fatal(1,"FIFO simultaneous transfer %0d",i*16+j);
+                respond({4{64'(100+i*16+j)}},j==15,0);
+                address=address+32; span=span-32;
+            end
+            request=0;
+        end
+        request=1;
+        for(j=65;j<96;j=j+1) begin
+            #1;
+            if(!ready || fault || data!=={4{64'(100+j)}}) $fatal(1,"FIFO wrap drain %0d",j);
+            tick(); address=address+32; span=span-32;
+        end
+        request=0;
+        if(!idle || fault || arvalid || rready) $fatal(1,"FIFO wrap completion");
         // A core stop preserves a stalled AR but forbids its successor.
         start_read(0,1024,32); tick(); stop_issue=1; request=0; tick();
         accept(0,16,5);
@@ -125,7 +157,7 @@ module stream_test;
         end
         if(!idle || fault) $fatal(1,"stop drain");
         clear=1; tick(); clear=0; stop_issue=0;
-        $display("PASS burst: 4 KiB split, 8/16/24-byte tails, bounds, AR stalls, FIFO full, RRESP, RLAST, abort and soft recovery");
+        $display("PASS burst: 4 KiB split, 8/16/24-byte tails, bounds, AR stalls, FIFO full and wrap, RRESP, RLAST, abort and soft recovery");
         $finish;
     end
     initial #10000 $fatal(1,"timeout");

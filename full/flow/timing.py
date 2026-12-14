@@ -1,15 +1,32 @@
 """Summarize the complete ICsprout55 matrix and fail on missing or failed checks."""
 import argparse
 import csv
+import math
 from pathlib import Path
 import re
 
 DIR = Path(__file__).resolve().parents[1] / 'build/ics55'
 BLOCKS = ('ds_bf_round', 'ds_dot8', 'ds_quant', 'ds_swiglu',
-          'ds_stream_dma', 'ds_axi_bridge', 'ds_axi_stream')
+          'ds_stream_dma', 'ds_axi_bridge')
+MEMORY_BLOCKS = ('ds_axi_stream', 'ds_dense')
 
 
-def read_case(block, corner, period):
+def read_area(block):
+    stat = (DIR / f'{block}.check').read_text()
+    unknown = re.findall(r'Area for cell type (.+?) is unknown', stat)
+    if unknown:
+        raise ValueError(f'{block}: missing Liberty area for {sorted(set(unknown))}')
+    reports = re.findall(r"Chip area for (?:top )?module '([^']+)':\s*(\S+)", stat)
+    areas = {float(area) for name, area in reports if name.lstrip('\\') == block}
+    if len(areas) != 1:
+        raise ValueError(f'{block}: missing or inconsistent area reports')
+    area = areas.pop()
+    if not math.isfinite(area) or area <= 0:
+        raise ValueError(f'{block}: invalid area')
+    return area
+
+
+def read_case(block, corner, period, area):
     text = (DIR / f'{block}-{corner}-{period}.log').read_text()
     if re.search(r'Warning:|Error:|unconstrained|\[(?:ERROR|WARNING)\b', text, re.I):
         raise ValueError(f'{block}: inspect STA diagnostics')
@@ -22,9 +39,12 @@ def read_case(block, corner, period):
     if [kind for kind, _ in totals] != ['max', 'min']:
         raise ValueError(f'{block}: missing setup or hold TNS')
     tns, hold_tns = (float(value) for _, value in totals)
-    power = re.search(r'^Total +(.+)$', text, re.M)[1].split()
-    stat = (DIR / f'{block}.check').read_text()
-    area = float(re.search(r'Chip area for module .*: ([\d.]+)', stat)[1])
+    power_row = re.search(r'^Total +(.+)$', text, re.M)
+    if not power_row or len(power_row[1].split()) < 4:
+        raise ValueError(f'{block}: missing power report')
+    power = [float(value) for value in power_row[1].split()[:4]]
+    if not all(math.isfinite(value) and value >= 0 for value in power):
+        raise ValueError(f'{block}: invalid power report')
     passed = all(label == 'MET' for _, label in slacks) and min(setup, hold, tns, hold_tns) >= 0
     return dict(block=block, corner=corner, MHz=1000 // period, setup_ns=setup,
                 hold_ns=hold, setup_tns_ns=tns, hold_tns_ns=hold_tns, cell_area=area,
@@ -36,9 +56,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--require', type=int, choices=(100, 250, 500), default=100)
     parser.add_argument('--dense', action='store_true', help='require all 32-lane dense macro cases')
+    parser.add_argument('--stream', action='store_true', help='require AXI stream backlog macro cases')
     args = parser.parse_args()
-    blocks = BLOCKS + (('ds_dense',) if args.dense else ())
-    rows = [read_case(block, corner, period) for block in blocks
+    # Do not reuse residual logs from a previous run with different adapters.
+    blocks = (DIR / 'completed-blocks.txt').read_text().split()
+    if (len(set(blocks)) != len(blocks) or not set(BLOCKS) <= set(blocks) or
+            set(blocks) - set(BLOCKS + MEMORY_BLOCKS)):
+        raise ValueError('unexpected or incomplete ICsprout55 block list')
+    for name, required in zip(MEMORY_BLOCKS, (args.stream, args.dense)):
+        if name not in blocks:
+            if required:
+                raise SystemExit(f'{name} requires a completed run with authorized macro views')
+            print(f'SKIPPED {name} without macro views. Reporting partial block timing only.')
+    areas = {block: read_area(block) for block in blocks}
+    rows = [read_case(block, corner, period, areas[block]) for block in blocks
             for corner in ('ss', 'tt', 'ff') for period in (10, 4, 2)]
     with (DIR / 'timing.csv').open('w') as f:
         writer = csv.DictWriter(f, fieldnames=rows[0], lineterminator='\n')

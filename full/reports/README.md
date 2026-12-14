@@ -1,4 +1,16 @@
-> **Historical measurements through e9ef265**  Yosys 0.65, Verilator 5.048 and OpenSTA 2.0.17 were used for the earlier results. The [new shared-host flow](../flow/README.md) targets Yosys ≥ 0.71, Verilator ≥ 5.054 and OpenSTA 3eb8c695. New measurements are pending. Do not attribute these reports to the updated tools or RTL.
+## Shared-host evidence for 1f2b421 and 275e83f
+
+The [worker's report](https://github.com/Arcadia-1/deepseek-rtl/issues/22#issuecomment-7715245115) records 20 of 21 checks passing at 1f2b421 and successful generic gate replay after the Yosys compatibility fix at 275e83f. The worker used Yosys 0.71, Verilator 5.054, Icarus 14.0 development, Verible v0.0-4318-g18044dc8 and Zig 0.14.1. The subsequent RTL and backend changes require a fresh run.
+
+| Burst benchmark at 1f2b421 | Reported result |
+|---|---|
+| Query projection | 1,280 exact FP32 outputs and 91.782% useful payload utilization |
+| Full-width MoE with selected official weights | 5,120 exact BF16 outputs in 40,523,003 clocks. 4,579,207 beats over 39,344,106 clocks. |
+| Full-width BOS block 0 | 303,904,560 clocks, 3,136,413 Lite writes and 0.046892% relative L2 residual error |
+
+The reduced-width 40-layer run generated IDs 38 and 42. Its first expert-set change against the continuous reference was at position 1, layer 39. These results leave full-checkpoint generation, performance targets and ICsprout55 timing open.
+
+> **Historical measurements through e9ef265**  The archived logs and tables below use Yosys 0.65, Verilator 5.048 and OpenSTA 2.0.17. Keep them separate from the newer worker report.
 
 # 验证范围及实测记录
 

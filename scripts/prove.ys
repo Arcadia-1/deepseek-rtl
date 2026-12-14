@@ -1,3 +1,9 @@
+read_verilog -formal -sv rtl/ds_pkg.sv tests/arithmetic_contract.sv
+prep -top arithmetic_contract -flatten
+chformal -lower
+opt
+sat -set-def-inputs -verify -prove-asserts -show-inputs
+design -reset
 read_verilog -formal -sv rtl/ds_pkg.sv rtl/ds_bf_round.sv tests/bf_contract.sv
 prep -top bf_contract -flatten
 chformal -lower

@@ -5,7 +5,7 @@ module stream_contract (
     input wire [15:0] offset, bytes,
     input wire wide
 );
-    logic rst_n=0, past_valid=0, stopped=0;
+    logic rst_n=0, past_valid=0;
     wire [39:0] araddr;
     wire [7:0] arlen;
     wire [2:0] arsize;
@@ -25,7 +25,6 @@ module stream_contract (
     always @(posedge clk) begin
         rst_n<=1;
         past_valid<=rst_n;
-        if(rst_n && stop_issue) stopped<=1;
         if(rst_n && arvalid) begin
             assert(arburst==1 && arlen<16);
             assert(arsize==5 || arsize==3);
@@ -40,7 +39,8 @@ module stream_contract (
             end
             if($past(fault)) assert(fault && !ready);
             if($past(stop_issue) && arvalid) assert($past(arvalid && !arready));
-            if($past(rvalid && rready && |rresp && !stop_issue && !stopped)) assert(fault);
+            // The active-stream response, FIFO and credit invariants live
+            // in ds_axi_stream, where the drain state is directly visible.
         end
     end
 endmodule

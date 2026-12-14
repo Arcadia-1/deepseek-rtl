@@ -13,7 +13,17 @@ static int halt_test(){
     for(int i=0;i<6;i++)tick();
     t.rst_n=1;tick();
     // Reconfigure and boot after each soft clear, including a return to fault.
-    for(bool reject : {true,false,true}){
+    struct Case { uint32_t instruction, status; };
+    const Case cases[] = {
+        {0x0000aa23,0x120}, // sw x0,20(x1)  zero-size dense
+        {0x0200a223,0x101}, // sw x0,36(x1)  zero-size MoE
+        {0x0200a423,0x101}, // sw x0,40(x1)  push before command
+        {0x0200a623,0x101}, // sw x0,44(x1)  gate DMA before command
+        {0x0200aa23,0x101}, // sw x0,52(x1)  expert DMA before command
+        {0x0000a423,0},     // sw x0,8(x1)   clean stop
+        {0x0000aa23,0x120}
+    };
+    for(const auto &test : cases){
         const uint8_t map[]={1,8,0,0,0,0,0,0,0,0,32};
         for(auto byte:map){
             if(!t.cfg_ready)throw std::runtime_error("configuration unavailable");
@@ -23,7 +33,7 @@ static int halt_test(){
         const uint32_t code[]={
             0x400000b7,0x02a00113, // x1 = MMIO, x2 = 42
             0x0020a623,           // progress = 42
-            reject ? 0x0000aa23u : 0x0000a423u, // start zero-size dense or stop(0)
+            test.instruction,
             0x00202023,0x0020a223,0x0000006f,0x00000013
         };
         int quiet=0;
@@ -36,7 +46,7 @@ static int halt_test(){
 #endif
             if(t.halted){
                 if(t.m_axi_arvalid || t.progress!=42 || t.cfg_ready ||
-                   t.status!=(reject?0x120u:0u) || bool(t.fault_irq)!=reject)
+                   t.status!=test.status || bool(t.fault_irq)!=(test.status!=0))
                     throw std::runtime_error("halt status or traffic violation");
                 quiet++;
             }else if(quiet)throw std::runtime_error("spontaneous restart");
@@ -59,6 +69,6 @@ static int halt_test(){
             throw std::runtime_error("soft clear failed");
     }
     t.final();
-    std::cout<<"PASS halt: rejected shape, stop(0), restart, 256 quiet cycles each\n";
+    std::cout<<"PASS halt: dense and MoE rejection, idle push/DMA, stop(0), restart, 256 quiet cycles each\n";
     return 0;
 }

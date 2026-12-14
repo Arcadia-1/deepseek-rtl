@@ -15,7 +15,7 @@ assert len(rows)==m['rows']==5120
 assert sum(d==0 for _,_,d in data)==a['equal']
 assert all(int(r['row'])==i for i,r in enumerate(rows))
 assert 'mismatches=0' in read('full.log')
-assert read('prove.log').count('SAT proof finished - no model found: SUCCESS!')==2
+assert read('prove.log').count('SAT proof finished - no model found: SUCCESS!')==3
 assert read('post.log').splitlines()[0]==read('smoke.log').splitlines()[0]
 cycles=int(re.search(r'cycles=(\d+)',read('full.log')).group(1))
 fields=dict(cycles=f'{cycles:,}', matched=f"{a['equal']:,}", rel=f"{100*a['rel_l2']:.4f}%",

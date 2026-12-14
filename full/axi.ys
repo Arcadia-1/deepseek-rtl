@@ -5,7 +5,11 @@ hierarchy -simcheck -top ds_soc_axi
 proc
 opt_clean
 check -assert
-synth_xilinx -family xc7 -top ds_soc_axi -flatten -noiopad -noclkbuf
+synth -top ds_soc_axi -flatten -run :fine
+techmap
+opt
+abc -g simple
+clean
 check -assert
-tee -o full/build/axi-stat.txt stat -tech xilinx
-write_verilog -noattr full/build/soc_axi_xc7.v
+tee -o full/build/axi-stat.txt stat
+write_verilog -noattr full/build/soc_axi_generic.v

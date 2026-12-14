@@ -3,6 +3,7 @@
 set -eu
 cd "$(dirname "$0")/../.."
 d=full/build/ics55
+rm -f "$d/completed-blocks.txt" "$d/timing.csv"
 "${PYTHON:-python3}" full/flow/ics55.py
 docker build -t ds1214-opensta:local - <full/flow/Dockerfile.sta
 docker run --network none --rm --entrypoint sta ds1214-opensta:local -version >"$d/opensta-version.txt" 2>&1
@@ -14,33 +15,43 @@ grep -q '_90_lcu_brent_kung' "$(yosys-config --datdir)/techmap.v" || {
     exit 1
 }
 exclude=$("${PYTHON:-python3}" full/flow/cells.py "$d")
-extra=
-dense_flag=
-if [ -n "${DS_DENSE_MACROS:-}" ]; then
-    # External, process-specific wrapper and matched memory-only libraries.
-    # Keep licensed inputs in the ignored build directory.
+sources="rtl/ds_bf_round.sv rtl/ds_dot8.sv rtl/ds_quant.sv rtl/ds_swiglu.sv full/rtl/ds_stream_dma.sv full/rtl/ds_axi_bridge.sv"
+completed=
+add_memory_block() {
+    # Keep licensed inputs isolated by block, including when both run.
+    if [ -z "$2" ]; then
+        echo "SKIPPED $1: missing ICsprout55 SRAM views ($4)"
+        return
+    fi
     for corner in tt ss ff; do
-        cp "$DS_DENSE_MACROS/$corner.lib" "$d/mem-$corner.lib"
+        cp "$2/$corner.lib" "$d/$1-mem-$corner.lib"
     done
-    cp "$DS_DENSE_MACROS/ds_sram_sp.sv" "$d/dense_mem.sv"
-    extra=full/rtl/ds_dense.sv
-    dense_flag=--dense
-else
-    echo "Dense timing pending ICsprout55 SRAM views (DS_DENSE_MACROS)"
-fi
-for src in rtl/ds_bf_round.sv rtl/ds_dot8.sv rtl/ds_quant.sv rtl/ds_swiglu.sv full/rtl/ds_stream_dma.sv full/rtl/ds_axi_bridge.sv full/rtl/ds_axi_stream.sv $extra; do
+    cp "$2/$3.sv" "$d/$1-mem.sv"
+    sources="$sources full/rtl/$1.sv"
+}
+add_memory_block ds_axi_stream "${DS_STREAM_MACROS:-}" ds_sram_dp DS_STREAM_MACROS
+add_memory_block ds_dense "${DS_DENSE_MACROS:-}" ds_sram_sp DS_DENSE_MACROS
+for src in $sources; do
     top=$(basename "$src" .sv)
-    mem=rtl/ds_sram_sp.sv
+    mem=
     prep=
+    memstat=
     config=
-    if [ "$top" = ds_dense ]; then
-        mem=$d/dense_mem.sv
-        prep="read_liberty -lib -ignore_miss_func $d/mem-tt.lib"
-        config="chparam -set Lanes 32 ds_dense"
+    if [ "$top" = ds_dense ] || [ "$top" = ds_axi_stream ]; then
+        mem=$d/$top-mem.sv
+        prep="read_liberty -lib -ignore_miss_func $d/$top-mem-tt.lib"
+        memstat="-liberty $d/$top-mem-tt.lib"
+        if [ "$top" = ds_dense ]; then
+            config="chparam -set Lanes 32 ds_dense"
+        else
+            # The stream logic has no other inferred array. Reject a
+            # behavioral backlog before the mapper can expand its bits.
+            config="hierarchy -check -top ds_axi_stream; proc; select -assert-none */m:*"
+        fi
     fi
     yosys -ql "$d/$top.synth" -p "
         $prep
-        read_verilog -sv rtl/ds_pkg.sv rtl/ds_sram_dp.sv $mem rtl/ds_rf.sv rtl/ds_rom.sv $src
+        read_verilog -sv rtl/ds_pkg.sv $mem rtl/ds_rf.sv rtl/ds_rom.sv $src
         $config
         synth -top $top -flatten
         check -assert
@@ -53,14 +64,17 @@ for src in rtl/ds_bf_round.sv rtl/ds_dot8.sv rtl/ds_quant.sv rtl/ds_swiglu.sv fu
     "
     "${PYTHON:-python3}" full/flow/cells.py "$d" "$top"
     "${PYTHON:-python3}" full/flow/buffer.py "$d" "$top"
+    # Drop flattening metadata only. Every physical cell needs an area.
     yosys -ql "$d/$top.check" -p "
         read_json $d/$top.json
         hierarchy -check -top $top
         check -assert
-        stat -liberty $d/tt.lib
+        delete t:\$scopeinfo
+        stat -liberty $d/tt.lib $memstat
         write_verilog -simple-lhs -noattr -noexpr -nohex -nodec $d/$top.v
     "
     grep 'Chip area' "$d/$top.check"
+    if grep 'Area for cell type .* is unknown' "$d/$top.check"; then exit 1; fi
     for corner in tt ss ff; do
         for period in 10 4 2; do
             log=$d/$top-$corner-$period.log
@@ -71,5 +85,7 @@ for src in rtl/ds_bf_round.sv rtl/ds_dot8.sv rtl/ds_quant.sv rtl/ds_swiglu.sv fu
             grep -E 'slack |tns|Total ' "$log"
         done
     done
+    completed="$completed $top"
 done
-"${PYTHON:-python3}" full/flow/timing.py $dense_flag --require 100
+printf '%s\n' $completed >"$d/completed-blocks.txt"
+"${PYTHON:-python3}" full/flow/timing.py --require 100

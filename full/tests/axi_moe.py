@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -20,8 +21,11 @@ items=json.loads((ROOT.parent/'reports/checkpoint-sha256.json').read_text())
 lines=['R 67108864 ../audit/tensors.bin','R 88080384 x.bin','R 92274688 ../audit/prompt.bin']
 # Fetch uses the same cache and fixed revision as make checkpoint.
 os.chdir(ROOT.parent)
+payload_bytes=0
 for key,sha in items.items():
     a,b=t[key]['data_offsets']
+    if key.endswith('.weight'):
+        payload_bytes+=b-a
     blob=fetch(h+a,b-a)
     if hashlib.sha256(blob).hexdigest()!=sha:raise ValueError(key)
     f=ROOT.parent/'build'/REV/f'{h+a}-{b-a}'
@@ -38,7 +42,25 @@ p=subprocess.run([ROOT/('build/burst/Vds_soc_burst' if os.getenv('DS_BURST') els
 print(p.stderr.strip())
 p.check_returncode()
 got=np.array([int(s.split()[1]) for s in p.stdout.splitlines()],dtype='<u2')
-ref=np.fromfile(ROOT.parent/'reports/rtl-output.bf16','<u2')
-assert got.shape==(5120,)
-np.testing.assert_array_equal(got,ref)
-print('PASS AXI MoE, 5120 outputs matched standalone hardware, BF16 SHA256',hashlib.sha256(got.tobytes()).hexdigest())
+if got.shape!=(5120,):
+    raise ValueError('expected exactly 5120 MoE outputs')
+np.testing.assert_array_equal(got,np.fromfile(ROOT.parent/'reports/rtl-output.bf16','<u2'))
+if os.getenv('DS_CURRENT_ORACLE'):
+    np.testing.assert_array_equal(got,np.fromfile(ROOT.parent/'build/rtl-output.bf16','<u2'))
+    print('PASS comparison with this checkout’s standalone checkpoint replay')
+print('PASS AXI MoE, 5120 outputs matched historical BF16 reference, SHA256',hashlib.sha256(got.tobytes()).hexdigest())
+if os.getenv('DS_BURST'):
+    # Report useful matrix bytes separately from padded AXI transactions.
+    # Missing performance targets must remain visible after functional success.
+    def counter(name):
+        match=re.search(rf'\b{name}=(\d+)\b',p.stderr)
+        if not match or not int(match[1]):
+            raise ValueError(f'missing or zero AXI counter {name}')
+        return int(match[1])
+    window,beats,cycles=map(counter,('bus_window','beats','cycles'))
+    if not 0<payload_bytes<=32*beats or not beats<=window<=cycles:
+        raise ValueError('inconsistent burst counters or missing matrix traffic')
+    useful=payload_bytes/(32*window)
+    print(f'MoE payload={payload_bytes} window={window} beat_rate={beats/window:.3%} '
+          f'useful_utilization={useful:.3%} target_70pct_met={useful>=0.70} '
+          f'cycles={cycles} target_12M_met={cycles<=12_000_000}')

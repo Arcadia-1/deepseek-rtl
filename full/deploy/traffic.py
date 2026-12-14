@@ -15,17 +15,17 @@ def traffic(c):
     groups, o = c['o_groups'], c['o_lora_rank']
     layers, m = c['n_layers'], c['hc_mult']
     assert c['n_shared_experts'] == 1 and heads*d % groups == 0
-    # Matrix name, MACs, weight bits, MAC lanes, minimum DMA cycles per group.
-    # The expert DMA alternates Data and DataOut. Two 8-lane dot operations
-    # consume one 64-bit routed payload. Shared uses one dot per payload.
+    # Matrix name, MACs, weight bits, MAC lanes, payload bytes per clock.
+    # The DMA queue can supply a new 64-bit word each cycle. Routed
+    # weights need two dot operations per word, shared weights need one.
     attention = layers*(q*h + heads*d*q + d*h + o*heads*d + h*o*groups)
     expert = layers*3*h*f
     return [
-        ('FP8 attention', attention, 8, 32, 1),
-        ('FP32 hyper-connections', layers*2*(m+2)*m*m*h, 32, 8, 1),
-        ('BF16 vocabulary head', c['vocab_size']*h, 16, 16, 1),
-        ('FP4 routed experts', expert*c['n_activated_experts'], 4, 8, 2),
-        ('FP8 shared expert', expert, 8, 8, 2),
+        ('FP8 attention', attention, 8, 32, 32),
+        ('FP32 hyper-connections', layers*2*(m+2)*m*m*h, 32, 8, 32),
+        ('BF16 vocabulary head', c['vocab_size']*h, 16, 16, 32),
+        ('FP4 routed experts', expert*c['n_activated_experts'], 4, 8, 8),
+        ('FP8 shared expert', expert, 8, 8, 8),
     ]
 
 
@@ -38,18 +38,19 @@ def main():
     if not all(math.isfinite(x) and x > 0 for x in vars(args).values()) or args.efficiency > 1:
         parser.error('expected finite positive numbers and efficiency <= 1')
     cfg = Path(__file__).resolve().parents[1]/'vendor/deepseek/inference/config.json'
-    matrices = traffic(json.loads(cfg.read_text()))
+    config = json.loads(cfg.read_text())
+    matrices = traffic(config)
     hz = args.mhz * 1e6
     bw = 32 * args.efficiency
     print(f'Scenario {args.mhz:g} MHz, 256 bits, {bw:.3f} B/cycle, {hz*bw/1e9:.3f} GB/s')
     print('Excludes scales, gate, index, Engram, compression, CPU, cache/KV and prefill.')
     print(f'{"matrix":<24} {"MACs":>15} {"bytes":>15} {"MAC/cy":>7} {"compute cyc":>13} {"bus cyc":>13} {"floor cyc":>13}')
     total_bytes = total_mac = cycles = 0
-    for name, mac, bits, lanes, interval in matrices:
+    for name, mac, bits, lanes, port_bytes in matrices:
         size = mac*bits//8
         compute = math.ceil(mac/lanes)
         bus = math.ceil(size/bw)
-        dma = interval * math.ceil(size/8) if interval == 2 else 0
+        dma = math.ceil(size/port_bytes)
         floor = max(compute, bus, dma)
         print(f'{name:<24} {mac:>15,} {size:>15,} {lanes:>7} {compute:>13,} {bus:>13,} {floor:>13,}')
         total_mac += mac
@@ -58,6 +59,11 @@ def main():
     print(f'Mandatory subset: {total_mac:,} MACs, {total_bytes:,} B.')
     print(f'AXI-Lite: >= {5*(total_bytes//8):,} cycles (5 per aligned 8-byte weight read).')
     print(f'Burst scenario: >= {cycles:,} cycles, >= {cycles/hz:.3f} s/step, <= {hz/cycles:.4f} steps/s.')
+    # This separate per-layer bound adds the serial native gate phase.
+    gate = config['dim'] * config['n_routed_experts']
+    experts = sum(math.ceil(mac/lanes) for _, mac, _, lanes, _ in matrices[-2:]) // config['n_layers']
+    print(f'One native MoE layer requires at least {gate:,} gate + {experts:,} expert '
+          f'clocks, or {gate+experts:,} before control and stalls.')
     target = args.target_tps
     print(f'For {target:g} steps/s: >= {total_bytes*target/1e9:.3f} GB/s payload, '
           f'>= {math.ceil(total_mac*target/hz)} sustained MACs/cycle, '

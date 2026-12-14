@@ -31,7 +31,7 @@ module ds_stream_dma (
     typedef enum logic [2:0] {
         Idle,
         Gate,
-        GateOut,
+        GateDrain,
         SelectScale,
         Scale,
         Data,
@@ -41,7 +41,7 @@ module ds_stream_dma (
     logic [1:0] matrix;
     logic [15:0] row, col;
     logic [31:0] saved_bias;
-    logic [63:0] payload, scales;
+    logic [63:0] scales;
     logic [47:0] weight_ptr[0:2], scale_ptr[0:2], scale_base[0:2];
     wire [15:0] width_k = matrix == 2 ? f : h;
     wire packed_scale = width_k[7:0] == 0;
@@ -61,18 +61,27 @@ module ds_stream_dma (
     logic [71:0] slots[0:1];
     logic head, tail;
     logic [1:0] count;
-    wire enqueue = state==Data && count<2 && ready;
-    wire dequeue = count!=0 && sink_ready;
-    assign request = state==Gate || (state==Data && count<2) || state==Scale;
-    assign send = state==GateOut || count!=0;
-    assign word = state==GateOut ? {saved_bias,16'b0,payload[15:0]} : slots[head][63:0];
-    assign scale = state==GateOut ? 8'd0 : slots[head][71:64];
+    // Gate rows share the queue. Fetch the next four BF16 values while
+    // the frontend consumes the current word, retaining it through lane 3.
+    logic [1:0] gate_lane;
+    wire gate_mode = state == Gate || state == GateDrain;
+    wire [63:0] front = slots[head][63:0];
+    wire [15:0] gate_value = front[{gate_lane, 4'b0}+:16];
+    wire fetch_word = (state == Gate || state == Data) && count < 2;
+    wire enqueue = fetch_word && ready;
+    wire dequeue = send && sink_ready && (!gate_mode || &gate_lane);
+    assign request = fetch_word || state == Scale;
+    assign send = count != 0;
+    assign word = gate_mode ? {saved_bias, 16'b0, gate_value} : front;
+    assign scale = gate_mode ? 8'd0 : slots[head][71:64];
     always_ff @(posedge clk) begin
         if (!rst_n) begin
             head <= 0;
             tail <= 0;
             count <= 0;
+            gate_lane <= 0;
         end else begin
+            if (gate_mode && send && sink_ready) gate_lane <= gate_lane + 1'b1;
             if (enqueue) begin
                 slots[tail] <= {scales[7:0],data};
                 tail <= !tail;
@@ -127,18 +136,12 @@ module ds_stream_dma (
                     end
                 end
                 Gate:
-                if (ready) begin
-                    payload <= data;
+                if (enqueue) begin
                     address <= address + 8;
-                    state   <= GateOut;
+                    col <= col + 16'd4;
+                    if (col + 16'd4 == h) state <= GateDrain;
                 end
-                GateOut:
-                if (sink_ready) begin
-                    payload <= payload >> 16;
-                    col <= col + 1'b1;
-                    if (col + 1'b1 == h) state <= Idle;
-                    else if (&col[1:0]) state <= Gate;
-                end
+                GateDrain: if (count == 1 && dequeue) state <= Idle;
                 SelectScale: begin
                     address <= scale_ptr[matrix];
                     read_bytes <= packed_scale ? 8 : 1;

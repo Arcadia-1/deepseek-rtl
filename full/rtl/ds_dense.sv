@@ -67,10 +67,11 @@ module ds_dense #(
     end
 
     // A push updates one 16-bit slice. Start prefetches column zero
-    // after the last push. Stalls repeat the current synchronous read.
+    // after the last push. Stalls hold the current synchronous read.
     wire [14:BankBits] rd_col = take ? (last ? 0 : next_col[14:BankBits]) : col[14:BankBits];
     wire [16*Lanes-1:0] vec;
-    wire load_x = state==IDLE && push;
+    wire push_x = state == IDLE && push && !start;
+    wire load_x = push_x && !wr[15];
     for (genvar b = 0; b < Groups; b = b + 1) begin : bank
         wire write_bank = load_x && (int'(wr[BankBits-1:0]) >> 3)==b;
         ds_sram_sp #(
@@ -79,7 +80,7 @@ module ds_dense #(
             .Depth(32768/Lanes)
         ) vector_bank (
             .clk(clk),
-            .en (1'b1),
+            .en (rst_n && (write_bank || (state == IDLE && start) || take)),
             .mask(write_bank ? (8'b1 << wr[2:0]) : 8'd0),
             .addr(write_bank ? wr[14:BankBits] : rd_col),
             .wd ({8{x}}),
@@ -102,7 +103,10 @@ module ds_dense #(
         .Depth(1024)
     ) scale_bank (
         .clk(clk),
-        .en (1'b1),
+        // Prefetch scale zero when retiring a row, including after a
+        // packed fill whose final beat occupied the write port.
+        .en (rst_n && (write_scale || (fp8 && !fill && take) ||
+                       (fp8 && valid && consume && !(&row[4:0])))),
         .mask(write_scale),
         .addr(write_scale ? col[14:5] : rd_col[14:5]),
         .wd (packed_scales ? fetched_scale : data[7:0]),
@@ -172,7 +176,7 @@ module ds_dense #(
                 shift <= s;
                 neg   <= a[15] ^ (fp8 ? code[7] : w[31]);
             end
-            if (pipe[0]) term[i] <= neg ? -$signed(mag) : $signed(mag);
+            if (pipe[0]) term[i] <= neg ? $signed(ds_pkg::negate96(mag)) : $signed(mag);
         end
     end
     // Sign-extend at each tree level. The pipeline drains on every row;
@@ -223,7 +227,9 @@ module ds_dense #(
             pipe <= 0;
         end else begin
             pipe <= {pipe[Stages-2:0], take};
-            if (load_x) wr <= wr + 1'b1;
+            // Keep an overflow sentinel until start. No excess push can
+            // overwrite vector zero or wrap back to a legal K.
+            if (push_x && wr <= 16'd32768) wr <= wr + 1'b1;
             if (pipe[Stages-1]) begin
                 acc <= total[95:0];
                 if (total[101:96] != {6{total[95]}}) fault <= 1;
@@ -238,7 +244,7 @@ module ds_dense #(
                     acc <= 0;
                     ptr <= weights;
                     srow <= scales;
-                    if(fmt==3 || nrows==0 || width_k==0 || width_k>32768 ||
+                    if(push || fmt==3 || nrows==0 || width_k==0 || width_k>32768 ||
                        width_k[4:0]!=0 || wr!=width_k) begin
                         fault <= 1;
                         state <= IDLE;
@@ -260,7 +266,7 @@ module ds_dense #(
                 end
                 DRAIN: if (pipe == {1'b1,{(Stages-1){1'b0}}}) state <= ABS;
                 ABS: begin
-                    magnitude <= acc[95] ? -acc : acc;
+                    magnitude <= acc[95] ? ds_pkg::negate96(acc) : acc;
                     state <= NORMAL;
                 end
                 NORMAL: begin

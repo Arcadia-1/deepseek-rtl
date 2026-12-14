@@ -70,19 +70,21 @@ module ds_chip #(
     wire signed [29:0] q = in_data[15] ? -$signed({1'b0, mag}) : $signed({1'b0, mag});
 
     wire signed [29:0] x_operand;
+    wire emit, packed_done;
+    wire first_col = (state == PACK && packed_done && col == last_col) ||
+                     (state == SCORE && core_ready && id != 383);
     wire [12:0] read_col = state != GATE ? 13'd0 : (load_w && col != last_col ? col + 1'b1 : col);
     ds_sram_sp #(
         .Width(30),
         .Depth(5120)
     ) gate_input (
         .clk(clk),
-        .en (1'b1),
+        .en (rst_n && (load_x || first_col || (load_w && col != last_col))),
         .mask(load_x),
         .addr(load_x ? col : read_col),
         .wd (q),
         .rd (x_operand)
     );
-    wire emit, packed_done;
     wire [71:0] qword;
     ds_quant input_quant (
         .clk(clk),
@@ -145,8 +147,7 @@ module ds_chip #(
                 FORWARD:
                 if (cmd_valid && cmd_ready) begin
                     front_error <= 0;
-                    if (!host_gate && hidden_blocks>=1 && hidden_blocks<=160 &&
-                            ffn_blocks>=1 && ffn_blocks<=72) begin
+                    if (!host_gate && ds_pkg::valid_moe_shape(hidden_blocks, ffn_blocks)) begin
                         col <= 0;
                         id <= 0;
                         x_write <= 0;

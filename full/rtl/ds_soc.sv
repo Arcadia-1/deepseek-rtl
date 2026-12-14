@@ -148,13 +148,20 @@ module ds_soc #(
     wire [4:0] err;
     wire [63:0] unused_fixed;
     wire unused_done;
+    // An idle engine cannot consume a push or a DMA stream. Reject such
+    // writes before the CPU can wait forever or a DMA can read a stale base.
+    wire shape_ok = ds_pkg::valid_moe_shape(cpu_wdata[7:0], cpu_wdata[15:8]);
+    wire moe_write = wr && free_bus;
+    wire reject_moe = moe_write && cmd_ready &&
+        ((port == ds_pkg::MoeStart && !shape_ok) || port == ds_pkg::MoePush ||
+         port == ds_pkg::GateStart || port == ds_pkg::ExpertStart);
     ds_stream_dma dma (
         .clk(clk),
         .rst_n(rst_n),
         .h(hidden_width),
         .f(ffn_width),
-        .gate_start(wr && port == ds_pkg::GateStart && free_bus),
-        .expert_start(wr && port == ds_pkg::ExpertStart && free_bus),
+        .gate_start(moe_write && port == ds_pkg::GateStart && !cmd_ready),
+        .expert_start(moe_write && port == ds_pkg::ExpertStart && !cmd_ready),
         .shared(is_shared),
         .bias(cpu_wdata),
         .w1(base[0]),
@@ -179,12 +186,12 @@ module ds_soc #(
     ) moe (
         .clk(clk),
         .rst_n(rst_n),
-        .cmd_valid(wr && port == ds_pkg::MoeStart && free_bus),
+        .cmd_valid(moe_write && port == ds_pkg::MoeStart && shape_ok),
         .cmd_ready(cmd_ready),
         .host_gate(cpu_wdata[16]),
         .hidden_blocks(cpu_wdata[7:0]),
         .ffn_blocks(cpu_wdata[15:8]),
-        .in_valid(mbusy ? msend : wr && port == ds_pkg::MoePush),
+        .in_valid(mbusy ? msend : moe_write && port == ds_pkg::MoePush),
         .in_ready(mready),
         .in_data(mbusy ? mword : {head_word, cpu_wdata}),
         .in_scale(mbusy ? mscale : host_scale),
@@ -249,6 +256,9 @@ module ds_soc #(
             // Terminate even if the driver is waiting for that first row.
             halted <= 1;
             status <= 32'h120;
+        end else if (reject_moe) begin
+            halted <= 1;
+            status <= 32'h101;
         end else begin
             if (rd && port == ds_pkg::ExpertId && expert_valid) is_shared <= eid == 384;
             if (wr && ack)

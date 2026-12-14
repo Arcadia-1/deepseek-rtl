@@ -5,6 +5,7 @@ ROM = ../rtl/gate.hex ../rtl/silu.hex
 SIM = build/obj/Vds_soc
 AXI = build/axi/Vds_soc_axi
 VL = --x-initial unique --x-assign unique -Wno-TIMESCALEMOD -Wno-PINMISSING -Wno-DECLFILENAME
+SIM_FLAGS = $(VL) -DDS_CHECK_SRAM
 .PHONY: all env lint smoke synth chip axi-synth bridge-test audit probe axi-probe index-test tp-test boot-test
 all: chip index-test packed-test smoke
 chip: lint build/release.elf cache-test dense-test bridge-test bridge-proof
@@ -28,9 +29,9 @@ lint: | build
 build/%.elf: fw/model.h fw/index.h fw/main.c fw/link.ld fw/compile.sh | build
 	PYTHON=$(PYTHON) sh fw/compile.sh $*
 $(SIM): $(RTL) $(ROM) sim/ram.cpp | build
-	verilator --cc --exe --build -j 4 -O3 $(VL) --top-module ds_soc -Mdir build/obj $(RTL) "$(CURDIR)/sim/ram.cpp" >build/cc.log 2>&1 || { tail -40 build/cc.log; exit 1; }
+	verilator --cc --exe --build -j 4 -O3 $(SIM_FLAGS) --top-module ds_soc -Mdir build/obj $(RTL) "$(CURDIR)/sim/ram.cpp" >build/cc.log 2>&1 || { tail -40 build/cc.log; exit 1; }
 $(AXI): $(RTL) $(ROM) sim/axi.cpp tests/halt.hpp | build
-	verilator --cc --exe --build -j 4 -O3 $(VL) --top-module ds_soc_axi -Mdir build/axi $(RTL) "$(CURDIR)/sim/axi.cpp" >build/axi-cc.log 2>&1 || { tail -40 build/axi-cc.log; exit 1; }
+	verilator --cc --exe --build -j 4 -O3 $(SIM_FLAGS) --top-module ds_soc_axi -Mdir build/axi $(RTL) "$(CURDIR)/sim/axi.cpp" >build/axi-cc.log 2>&1 || { tail -40 build/axi-cc.log; exit 1; }
 smoke: $(SIM) build/small.elf
 	$(PYTHON) tests/fixture.py
 	cd .. && DS_LOGITS=64 DS_STALL=1 DS_LIMIT=1200000000 full/$(SIM) full/build/small >full/build/tokens.log 2>full/build/small.log || { tail -20 full/build/small.log; exit 1; }
@@ -83,7 +84,7 @@ layer0: $(AXI) build/symbols.elf audit
 
 BURST = build/burst/Vds_soc_burst
 $(BURST): $(RTL) $(ROM) sim/axi.cpp tests/halt.hpp | build
-	verilator --cc --exe --build -j 4 -O3 $(VL) -CFLAGS -DDS_BURST --top-module ds_soc_burst -Mdir build/burst $(RTL) "$(CURDIR)/sim/axi.cpp" >build/burst-cc.log 2>&1 || { tail -25 build/burst-cc.log; exit 1; }
+	verilator --cc --exe --build -j 4 -O3 $(SIM_FLAGS) -CFLAGS -DDS_BURST --top-module ds_soc_burst -Mdir build/burst $(RTL) "$(CURDIR)/sim/axi.cpp" >build/burst-cc.log 2>&1 || { tail -25 build/burst-cc.log; exit 1; }
 .PHONY: halt-test
 halt-test: $(AXI) $(BURST)
 	cd .. && full/$(AXI) --halt-test
@@ -123,9 +124,12 @@ build/dense-wide/Vds_dense: $(MEM) rtl/ds_dense.sv tests/dense.cpp | build
 	verilator -Wall --cc --exe --build -j 4 -O3 --top-module ds_dense -GLanes=32 -CFLAGS -DDS_WIDE -Mdir build/dense-wide $(MEM) rtl/ds_dense.sv "$(CURDIR)/tests/dense.cpp" >build/dense-wide-cc.log 2>&1 || { tail -40 build/dense-wide-cc.log; exit 1; }
 dense-wide-test: build/dense-wide/Vds_dense
 	$<
-.PHONY: timing-250 timing-dense
+.PHONY: timing-250 timing-dense timing-stream
 timing-250 timing-500: ics55
-	$(PYTHON) flow/timing.py $(if $(DS_DENSE_MACROS),--dense) --require $(@:timing-%=%)
+	$(PYTHON) flow/timing.py $(if $(DS_DENSE_MACROS),--dense) $(if $(DS_STREAM_MACROS),--stream) --require $(@:timing-%=%)
+timing-stream:
+	@test -n "$(DS_STREAM_MACROS)" || { echo "Set DS_STREAM_MACROS to the ICsprout55 backlog bundle"; exit 1; }
+	$(MAKE) timing-250
 timing-dense:
 	@test -n "$(DS_DENSE_MACROS)" || { echo "Set DS_DENSE_MACROS to the ICsprout55 SRAM bundle"; exit 1; }
 	$(MAKE) timing-250
@@ -136,8 +140,8 @@ verify: all halt-test dma-test dense-wide-test burst-test burst-proof structural
 # Compact and burst use the same memory images. Do not overwrite a running test.
 verify-real:
 	$(MAKE) -C .. PYTHON="$(abspath $(PYTHON))" checkpoint
-	$(MAKE) boot-test axi-moe layer0
-	$(MAKE) burst-check
+	DS_CURRENT_ORACLE=1 $(MAKE) boot-test axi-moe layer0
+	DS_CURRENT_ORACLE=1 $(MAKE) burst-check
 
 .PHONY: dma-test
 dma-test: | build

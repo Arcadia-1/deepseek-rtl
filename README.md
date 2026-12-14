@@ -17,7 +17,7 @@ The 667-bit burst interface connects to on-chip interconnect and memory controll
 
 ## Evidence and limits
 
-The [previous revision e9ef265](https://github.com/Arcadia-1/deepseek-rtl/tree/e9ef265) ran full-width block 0 with real BOS and selected weights in 311,407,952 clocks. The residual relative L2 error was 0.04689%. A separate reduced-width fixture exercised all 40 layers. Neither experiment generated text with all approximately 510 GB of weights.
+The [shared-host report for 1f2b421](https://github.com/Arcadia-1/deepseek-rtl/issues/22#issuecomment-7715245115) records 303,904,560 clocks for full-width BOS block 0 with selected official weights, down from 311,407,952 at e9ef265. Residual relative L2 error was 0.046892%. The separate burst MoE test matched 5,120 BF16 outputs in 40,523,003 clocks. Generic gate replay passed after the compatibility fix at 275e83f. A reduced-width fixture exercised all 40 layers. Full generation with approximately 510 GB of weights remains untested.
 
 The current changes affect halt handling, SRAM organization, activation rounding, gate ranking, AXI reads, expert DMA, dense lanes and KV storage. **Regression and timing results for this revision are pending.** The checked-in [reports](full/reports/README.md), [prebuilt files](full/prebuilt/) and standalone MoE results are historical. Build from source for the current design. Track [full-model validation](https://github.com/Arcadia-1/deepseek-rtl/issues/12) and [ASIC integration](https://github.com/Arcadia-1/deepseek-rtl/issues/13) separately.
 
@@ -34,7 +34,7 @@ make -C full ics55
 ```
 
 - `verify` runs lint, structural and formal checks, native tests, both halt regressions, burst and DMA tests, reduced-width inference and standalone MoE regressions including generic gate-level replay.
-- `verify-real` downloads metadata and selected checkpoint ranges and runs the compact and burst comparisons. It requires network access.
+- `verify-real` downloads metadata and selected checkpoint ranges and runs the compact and burst comparisons. Both compare all 5,120 MoE outputs with the fresh standalone replay and the historical reference. The burst test reports useful bandwidth and cycle targets separately. The [current eight-lane schedule](full/hardware.md#arithmetic-and-schedule) needs at least 32,931,840 clocks per native MoE layer before stalls.
 - [The ICsprout55 flow](full/flow/README.md) defines timing corners, SRAM requirements and the OpenROAD handoff. Benchmark results require the exact commit and raw logs.
 
 ## Full-checkpoint deployment

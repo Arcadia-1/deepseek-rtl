@@ -33,7 +33,7 @@ module ds_swiglu (
     logic [15:0] alpha0, alpha1, alpha2, alpha3;
     // SiLU(x) = ReLU(x) - |x|/(1+exp(|x|)). 1/64 segments over [0,16).
     wire [33:0] segment;
-    logic [4:0] pipeline;
+    logic [5:0] pipeline;
     ds_rom #(
         .Width(34),
         .Depth(1024),
@@ -52,15 +52,15 @@ module ds_swiglu (
     wire signed [24:0] correction = $signed({6'b0, segment[33:15]}) + delta;
     logic signed [49:0] gated;
     logic signed [66:0] weighted;
-    wire [66:0] mag = weighted[66] ? -weighted : weighted;
-    wire [33:0] q24 = 34'((mag + 67'd1073741824) >> 31);
+    logic [33:0] whole;
+    logic increment;
     always_ff @(posedge clk) begin
         if (!rst_n) begin
             pipeline <= 0;
             valid <= 0;
         end else begin
-            pipeline <= {pipeline[3:0], start};
-            valid <= pipeline[4];
+            pipeline <= {pipeline[4:0], start};
+            valid <= pipeline[5];
         end
         if (start) begin
             gate_mag <= 26'(clipped >> 3);
@@ -86,6 +86,7 @@ module ds_swiglu (
             alpha3 <= alpha2;
         end
         if (pipeline[3]) weighted <= gated * $signed({1'b0, alpha3});
-        if (pipeline[4]) result <= weighted[66] ? -$signed(q24) : $signed(q24);
+        if (pipeline[4]) {whole, increment} <= ds_pkg::split_q24(weighted);
+        if (pipeline[5]) result <= $signed(whole + {33'd0, increment});
     end
 endmodule

@@ -13,6 +13,13 @@ module ds_sram_sp #(
     output logic [Width-1:0] rd
 );
     logic [Width-1:0] mem[0:Depth-1];
+`ifdef DS_CHECK_SRAM
+    if ((Depth & (Depth-1)) != 0) begin : check_bounds
+        always @(posedge clk)
+            if (en && ($isunknown(addr) || int'(addr) >= Depth))
+                $fatal(1, "%m enabled address %0d outside depth %0d", addr, Depth);
+    end
+`endif
     always_ff @(posedge clk) begin
         if (en) begin
             if (|mask) begin

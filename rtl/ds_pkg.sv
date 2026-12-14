@@ -8,6 +8,12 @@ package ds_pkg;
         ExpertId = 12, ExpertStart = 13, MoeResult = 14;
 
     /* verilator lint_on UNUSEDPARAM */
+    function automatic logic valid_moe_shape(input logic [7:0] hidden_blocks,
+                                              input logic [7:0] ffn_blocks);
+        valid_moe_shape = hidden_blocks >= 1 && hidden_blocks <= 160 &&
+                          ffn_blocks >= 1 && ffn_blocks <= 72;
+    endfunction
+
     // Negate each half independently. The low half alone selects whether
     // the upper half receives the carry from adding one to the complement.
     function automatic [63:0] negate64(input logic [63:0] value);
@@ -16,6 +22,24 @@ package ds_pkg;
             high = |value[31:0] ? ~value[63:32] : -value[63:32];
             negate64 = {high, -value[31:0]};
         end
+    endfunction
+
+    // Each 32-bit slice of ~value + 1 receives a carry exactly when all
+    // less significant input bits are zero. No serial carry between slices.
+    function automatic [95:0] negate96(input logic [95:0] value);
+        logic [31:0] middle, high;
+        begin
+            middle = |value[31:0] ? ~value[63:32] : -value[63:32];
+            high = |value[63:0] ? ~value[95:64] : -value[95:64];
+            negate96 = {high, middle, -value[31:0]};
+        end
+    endfunction
+
+    // Return the low 34 bits of floor(value / 2^31) and an increment.
+    // A half tie increments only for positive inputs. The arithmetic
+    // floor already rounds a negative half tie away from zero.
+    function automatic [34:0] split_q24(input logic [66:0] value);
+        split_q24 = {34'(value >> 31), value[30] && (!value[66] || (|value[29:0]))};
     endfunction
 
     // Binary reduction, no priority chain. Zero maps to zero.

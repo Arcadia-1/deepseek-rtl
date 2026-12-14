@@ -22,7 +22,7 @@ module ds_weight_map (
     wire [39:0] new_base = buffer[71:32];
     wire [39:0] new_length = {buffer[31:0], cfg_data};
     wire [40:0] limit = {1'b0, new_base} + {1'b0, new_length};
-    wire legal=buffer[79:72]!=0 && buffer[79:78]==0 &&
+    wire legal=buffer[79:72]!=0 && buffer[79:78]==0 && !present[buffer[77:72]] &&
         new_base>=40'h0800000000 && new_base[4:0]==0 &&
         new_length!=0 && new_length[2:0]==0 && limit<=(41'd1<<40);
     assign cfg_ready = rst_n && !running && !cfg_error;

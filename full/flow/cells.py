@@ -25,14 +25,19 @@ def main(directory, top=None):
     excluded = forbidden.intersection(types)
     if excluded:
         raise ValueError(f'{top} mapped excluded cells {sorted(excluded)}')
-    if top == 'ds_dense':
-        views = [cells(directory / f'mem-{corner}.lib') for corner in ('ss','tt','ff')]
+    if top in ('ds_dense', 'ds_axi_stream'):
+        views = [cells(directory / f'{top}-mem-{corner}.lib') for corner in ('ss','tt','ff')]
+        if any(library.intersection(view) for view in views):
+            raise ValueError('provide memory-only views distinct from the standard cells')
         macros = set(types).intersection(views[1])
-        if not macros or sum(name in macros for name in types)<5:
-            raise ValueError('expected four masked vector banks and one scale bank or their physical tiles')
+        count = sum(name in macros for name in types)
+        if count < (5 if top == 'ds_dense' else 1):
+            raise ValueError(f'{top}: missing required physical memory instances')
         if not all(macros <= view for view in views):
             raise ValueError('missing memory timing view')
-        print('Dense memory cells', sorted(macros))
+        if top == 'ds_axi_stream' and sum('DFF' in name for name in types) >= 8192:
+            raise ValueError('inspect possible backlog expansion into flip-flops')
+        print(top, 'memory instances', count, 'types', sorted(macros))
 
 
 if __name__ == '__main__':

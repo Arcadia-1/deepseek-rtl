@@ -5,7 +5,11 @@ hierarchy -simcheck -top ds_soc_burst
 proc
 opt_clean
 check -assert
-synth_xilinx -family xc7 -top ds_soc_burst -flatten -noiopad -noclkbuf
+synth -top ds_soc_burst -flatten -run :fine
+techmap
+opt
+abc -g simple
+clean
 check -assert
-tee -o full/build/burst-stat.txt stat -tech xilinx
-write_verilog -noattr full/build/soc_burst_xc7.v
+tee -o full/build/burst-stat.txt stat
+write_verilog -noattr full/build/soc_burst_generic.v
