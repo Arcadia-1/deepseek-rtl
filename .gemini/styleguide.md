@@ -35,11 +35,14 @@ against [AGENTS.md](../AGENTS.md), [full/hardware.md](../full/hardware.md), and
     profiling phase IDs unless synchronized across `full/fw/{model.h,index.h,main.c,link.ld}`,
     `full/deploy/{image.py,physical.py}`, `full/sim/{axi.cpp,ram.cpp}`, and
     `full/tests/`.
-- **Freestanding RV32IM firmware & numeric edge cases**:
+- **Freestanding RV32IMC firmware and RV32IM control**:
   - `full/fw/main.c` builds with `-ffreestanding -fno-builtin -ffp-contract=off`.
     Flag UB, unaligned pointer dereferences, missing `volatile` on MMIO/shared
     buffers, and unhandled `NaN`/`Inf`/subnormal/overflow edge cases.
 - **Governance (`AGENTS.md`)**:
   - Keep code comments, docs, and PR descriptions in English.
+  - Flag automatic EDA jobs, including RTL lint and reduced simulations.
+    Each EDA run needs a pinned `simhost` work order with acceptance criteria.
+    Keep software checks separate from shared-host RTL and timing evidence.
   - Flag committed model weights, credentials, licensed PDK views, or restricted
     layout/SRAM data.
