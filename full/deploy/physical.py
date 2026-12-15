@@ -17,20 +17,21 @@ def layout():
         p=(p+length+4095)&~4095
 
 def records(entries):
-    """Byte stream for cfg_data, with strict non-overlap and range checks."""
+    """Serialize by ascending physical base, preserving the logical slot IDs."""
     payload=bytearray()
     slots=set()
-    ranges=[]
-    for slot,base,size in entries:
+    previous_end=RAM_END
+    for slot,base,size in sorted(entries, key=lambda entry: entry[1]):
         if (slot in slots or not 1<=slot<=63 or base<RAM_END or base%32
                 or size<=0 or size%8 or base+size>1<<40):
             raise ValueError(f'invalid mapping {slot} {base} {size}')
+        if base<previous_end:
+            raise ValueError('overlapping map')
         slots.add(slot)
-        ranges.append((base,base+size))
+        previous_end=base+size
         payload.extend(bytes([slot])+base.to_bytes(5,'big')+size.to_bytes(5,'big'))
-    ranges.sort()
-    if not ranges or any(a[1]>b[0] for a,b in zip(ranges,ranges[1:])):
-        raise ValueError('empty or overlapping map')
+    if not slots:
+        raise ValueError('empty map')
     return bytes(payload)
 
 def program(directory):

@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 
 EXPECTED = {
+    'ds_weight_map': [('ds_rf', 64, 80)] * 2,
     'ds_stack_ram': [('ds_sram_sp', 2048, 32)],
     'ds_cpu_cache': [('ds_sram_sp', 2048, 87)],
     'ds_dense': [('ds_sram_sp', 1024, 8)] + [('ds_sram_sp', 1024, 128)] * 4,

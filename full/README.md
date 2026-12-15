@@ -82,7 +82,7 @@ For a one-shot run from `full/`, the following wrapper builds the simulator and 
 build/venv/bin/python deploy/run.py burst --root /data/ds1214 --prompt 'Explain sparse attention.' --new 1
 ```
 
-Use `axi` for the compact AXI-Lite port or `rtl` for the logical core memory interface. Both AXI simulators read `axi.txt` and `map.cfg`. The core simulator reads `memory.txt`. Add `--prepare` to download missing raw files. The RTL accepts one text sequence, H = 5,120, F = 2,304, vocabulary 129,280, greedy decoding and EOS ID 1. Prompt plus generation must fit 1,048,576 positions. Vision, tool execution and DSpark are outside the RTL.
+Use `axi` for the compact AXI-Lite port or `rtl` for the logical core memory interface. Both AXI simulators read `axi.txt` and `map.cfg`. Custom [shard maps](hardware.md#relocating-weight-shards) must use ascending, disjoint physical ranges. The image encoder sorts them while preserving logical slot IDs. The core simulator reads `memory.txt`. Add `--prepare` to download missing raw files. The RTL accepts one text sequence, H = 5,120, F = 2,304, vocabulary 129,280, greedy decoding and EOS ID 1. Prompt plus generation must fit 1,048,576 positions. Vision, tool execution and DSpark are outside the RTL.
 
 For the experimental [private stack](hardware.md#private-cpu-stack), use `deploy/run.py burst --prefill --stack` with the same root, prompt and generation settings on the large worker. This selects `build/stack/Vds_soc_burst` and the unmodified tiled ELF. Existing external-stack invocations are unchanged. Run the [paired BOS and reduced tests](../docs/throughput.md#private-stack-experiment) before full-checkpoint deployment.
 

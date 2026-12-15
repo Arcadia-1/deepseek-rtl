@@ -8,8 +8,12 @@ VL = --x-initial unique --x-assign unique -Wno-TIMESCALEMOD -Wno-PINMISSING -Wno
 SIM_FLAGS = $(VL) -DDS_CHECK_SRAM '-DDS_ROM_ROOT="$(abspath ..)"'
 .PHONY: all env lint smoke synth chip axi-synth bridge-test audit probe axi-probe index-test tp-test boot-test
 all: chip index-test packed-test smoke
-chip: lint build/release.elf cache-test cache-proof store-test dense-test bridge-test bridge-proof
-.PHONY: bridge-proof cache-proof
+chip: lint build/release.elf cache-test cache-proof store-test dense-test bridge-test bridge-proof map-proof
+.PHONY: bridge-proof cache-proof map-proof
+map-proof: | build
+	yosys -ql build/map-proof.log tests/map_contract.ys
+	@test "$$(grep -Fc 'SAT proof finished - no model found: SUCCESS!' build/map-proof.log)" -eq 1
+	@test "$$(grep -Fc 'SAT solving finished - model found:' build/map-proof.log)" -eq 2
 cache-proof: | build
 	yosys -ql build/cache-proof.log tests/cache_contract.ys
 	@test "$$(grep -Fc 'SAT proof finished - no model found: SUCCESS!' build/cache-proof.log)" -eq 1

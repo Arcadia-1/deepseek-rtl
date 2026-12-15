@@ -45,7 +45,7 @@ add_memory_block() {
 report_flag=
 if [ "$mode" = logic-only ]; then
     echo 'LOGIC ONLY: SRAM and register-file arcs excluded. No macro qualification.'
-    sources="full/rtl/ds_dense.sv full/rtl/ds_axi_stream.sv full/rtl/ds_wide_dma.sv full/rtl/ds_cpu_cache.sv full/rtl/ds_stack_ram.sv"
+    sources="full/rtl/ds_dense.sv full/rtl/ds_axi_stream.sv full/rtl/ds_wide_dma.sv full/rtl/ds_cpu_cache.sv full/rtl/ds_stack_ram.sv full/rtl/ds_weight_map.sv"
     report_flag=--logic-only
 else
     add_memory_block ds_axi_stream "${DS_STREAM_MACROS:-}" ds_sram_dp DS_STREAM_MACROS
