@@ -24,6 +24,8 @@ The current changes affect halt handling, SRAM organization, activation rounding
 
 ## Shared-host workflow
 
+Offline zero-checkpoint checks (integrity, Python/C11/RV32IMC firmware builds, lint, style, unit simulations, SAT proofs, structural checks, and generic synthesis) also run automatically via [GitHub Actions](.github/workflows/ci.yml).
+
 Run these jobs on a provisioned Linux worker from the repository root. Use a fresh checkout for each job. The project needs GNU Make, C/C++, uv, curl, Verilator ≥ 5.054, Icarus Verilog ≥ 13, Verible and Yosys ≥ 0.71 with ABC. Timing also needs Docker and the ICsprout55 libraries. Keep the jobs serial within a checkout because some targets share images.
 
 ```sh
