@@ -238,8 +238,17 @@ module ds_soc #(
         assign tile_addr = mix_busy ? mix_addr : proj_addr;
         assign tile_wdata = mix_busy ? mix_wdata : proj_wdata;
         assign tile_strb = mix_busy ? mix_strb : proj_strb;
+        wire sum_re, sum_we;
+        wire [8:0] sum_ra, sum_wa;
+        wire [31:0] sum_wdata, sum_rdata;
+        ds_sram_dp #(.Width(32), .Depth(512)) value_sums (
+            .clk(clk), .re(sum_re), .ra(sum_ra), .rd(sum_rdata),
+            .we(sum_we), .wa(sum_wa), .wd(sum_wdata)
+        );
         ds_residual_dma residual (
             .clk(clk), .rst_n(rst_n), .active(active),
+            .sum_re(sum_re), .sum_ra(sum_ra), .sum_rdata(sum_rdata),
+            .sum_we(sum_we), .sum_wa(sum_wa), .sum_wdata(sum_wdata),
             .write_reg(wr && free_bus && port>=ds_pkg::MixCoeff && port<=ds_pkg::DotStart),
             .full_word(&cpu_strb), .reg_id(port[2:0]), .arg(cpu_wdata),
             .busy(mix_busy), .fault(mix_fault), .dot_result(dot_result),

@@ -1,4 +1,4 @@
-// Shared residual transform and ordered dot product. Coefficients arrive in
+// Shared residual transform, ordered dot and attention value sum. Coefficients arrive in
 // input-major order. Each column finishes reading all old values before
 // overwriting any of them. The SoC fences stores and grants exclusive RAM.
 module ds_residual_dma (
@@ -7,6 +7,11 @@ module ds_residual_dma (
     input logic [31:0] arg,
     output logic busy, fault,
     output logic [31:0] dot_result,
+    // Synchronous 512 x 32 1R1W partial sums, instantiated at the SoC boundary.
+    output logic sum_re, sum_we,
+    output logic [8:0] sum_ra, sum_wa,
+    output logic [31:0] sum_wdata,
+    input logic [31:0] sum_rdata,
     output logic ram_valid,
     output logic [34:0] ram_addr,
     output logic [31:0] ram_wdata,
@@ -14,9 +19,10 @@ module ds_residual_dma (
     input logic ram_ready,
     input logic [63:0] ram_rdata
 );
-    typedef enum logic [3:0] {
+    typedef enum logic [4:0] {
         Idle, Check, Fetch, Issue, Collect, Store, Failed,
-        DotCheck, DotA, DotB, DotIssue, DotWait
+        DotCheck, DotA, DotB, DotIssue, DotWait,
+        ValueCheck, Descriptor, SourceCheck, ValueRead, Upper, ValueDrain, LoadSum, WriteSum
     } state_t;
     state_t state;
     logic [31:0] coeff[0:19];
@@ -47,24 +53,53 @@ module ds_residual_dma (
     wire last_lane = !expand || lane==3;
     wire [31:0] result;
     wire valid, arithmetic_fault;
+    // A descriptor contains a byte address followed by the padded BF16
+    // probability. Retire a whole slot before reading the next descriptor.
+    logic [9:0] slots, slot_index;
+    logic [8:0] column, retired;
+    logic value_issue;
+    wire [32:0] list_end = {1'b0,streams}+{20'd0,slots,3'b0};
+    wire [32:0] source_end = {1'b0,cursor}+{15'd0,stride};
+    wire [31:0] descriptor_addr = streams+{19'd0,slot_index,3'b0};
+    wire bad_list = bad_pointers || streams[2] || count!=0 ||
+                    list_end>ds_pkg::DmaRamEnd ||
+                    ({1'b0,streams}<vector_end && {1'b0,vector_ptr}<list_end);
+    wire bad_source = cursor<32'h10000 || |cursor[1:0] || source_end>ds_pkg::DmaRamEnd ||
+                      ({1'b0,cursor}<vector_end && {1'b0,vector_ptr}<source_end) ||
+                      ({1'b0,cursor}<list_end && {1'b0,streams}<source_end);
+    wire feeding = state==ValueRead || state==Upper;
+    wire take_value = (state==ValueRead && ram_ready) || state==Upper;
+    wire [31:0] value_word = state==Upper ? upper_a : word_in;
+    wire bad_value = |value_word[15:0] || (&value_word[30:23]);
+    wire retire_value = (feeding || state==ValueDrain) && valid;
+    wire last_sum = {1'b0,retired}+10'd1 == stride[11:2];
+    assign sum_re = rst_n && active && (state==LoadSum ||
+                    (take_value && !bad_value && slot_index!=0));
+    assign sum_ra = state==LoadSum ? retired : column;
+    assign sum_we = rst_n && active && retire_value && !arithmetic_fault;
+    assign sum_wa = retired;
+    assign sum_wdata = result;
     wire [15:0] rounded = result[31:16] +
         {15'd0,result[15] && (result[16] || (|result[14:0]))};
     // Up to four consecutive issues, all retired in order before the next
     // input term. Collapse starts from +0. Expand starts from post * y.
     ds_mix_mac mac (
-        .clk(clk), .rst_n(rst_n), .issue(active && (state==Issue || (dot_issue && !bad_dot))),
-        .multiply_only(!dot_issue && term==0),
+        .clk(clk), .rst_n(rst_n),
+        .issue(active && (state==Issue || (dot_issue && !bad_dot) || value_issue)),
+        .multiply_only(state==Issue && term==0),
         .coefficient(dot_issue ? dot_a : coeff[coefficient]),
         .sample(dot_issue ? dot_b[31:16] : sample),
-        .accumulator(dot_issue ? dot_result : (term==1 && !expand ? 32'd0 : sums[lane])),
+        .accumulator(value_issue ? (slot_index==0 ? 32'd0 : sum_rdata) :
+                     dot_issue ? dot_result : (term==1 && !expand ? 32'd0 : sums[lane])),
         .valid(valid), .result(result), .fault(arithmetic_fault)
     );
     assign busy = state!=Idle;
     assign fault = state==Failed;
-    assign ram_valid = active && (state==Fetch || state==Store || state==DotA || state==DotB);
-    assign ram_addr = {3'd0,cursor};
-    assign ram_strb = state==Store ? 4'hf : 4'h0;
-    assign ram_wdata = sums[lane];
+    assign ram_valid = active && (state==Fetch || state==Store || state==DotA || state==DotB ||
+                                  state==Descriptor || state==ValueRead || state==WriteSum);
+    assign ram_addr = {3'd0,state==Descriptor ? descriptor_addr : cursor};
+    assign ram_strb = (state==Store || state==WriteSum) ? 4'hf : 4'h0;
+    assign ram_wdata = state==WriteSum ? sum_rdata : sums[lane];
     always_ff @(posedge clk) begin
         if (!rst_n) begin
             state <= Idle;
@@ -74,7 +109,13 @@ module ds_residual_dma (
             lane <= 0;
             cursor <= 0;
             dot_result <= 0;
+            value_issue <= 0;
+            slot_index <= 0;
+            column <= 0;
+            retired <= 0;
         end else if (active) begin
+            value_issue <= take_value && !bad_value && !(retire_value && arithmetic_fault);
+            if (retire_value) retired <= retired+1'b1;
             case (state)
                 Idle: if (write_reg) begin
                     if (!full_word) state <= Failed;
@@ -92,7 +133,12 @@ module ds_residual_dma (
                             expand <= arg[16];
                             stride <= {arg[15:0],2'b00};
                             remaining <= arg[15:0];
-                            if (|arg[31:17] || arg[15:0]==0 || arg[15:0]>5120 || |arg[4:0])
+                            if (arg[17]) begin
+                                slots <= arg[27:18];
+                                if (|arg[31:28] || arg[16] || arg[27:18]==0 || arg[27:18]>640 ||
+                                    arg[15:0]==0 || arg[15:0]>512 || |arg[4:0]) state <= Failed;
+                                else state <= ValueCheck;
+                            end else if (|arg[31:17] || arg[15:0]==0 || arg[15:0]>5120 || |arg[4:0])
                                 state <= Failed;
                             else state <= Check;
                         end
@@ -104,6 +150,65 @@ module ds_residual_dma (
                         end
                         default: state <= Failed;
                     endcase
+                end
+                ValueCheck: begin
+                    if (bad_list) state <= Failed;
+                    else begin
+                        programmed <= 0;
+                        coefficient <= 0;
+                        slot_index <= 0;
+                        state <= Descriptor;
+                    end
+                end
+                Descriptor: if (ram_ready) begin
+                    if (ram_rdata[63:32]>32'h3f800000 || |ram_rdata[47:32]) state <= Failed;
+                    else begin
+                        cursor <= ram_rdata[31:0];
+                        coeff[0] <= ram_rdata[63:32];
+                        state <= SourceCheck;
+                    end
+                end
+                SourceCheck: begin
+                    column <= 0;
+                    retired <= 0;
+                    remaining <= stride[17:2];
+                    state <= bad_source ? Failed : ValueRead;
+                end
+                ValueRead, Upper: begin
+                    // Issue one column per cycle when both halves are available.
+                    // The SRAM read and the sample register have equal latency.
+                    if (take_value) begin
+                        if (bad_value) state <= Failed;
+                        else begin
+                            sample <= value_word[31:16];
+                            if (state==ValueRead) upper_a <= ram_rdata[63:32];
+                            column <= column+1'b1;
+                            cursor <= cursor+4;
+                            remaining <= remaining-1'b1;
+                            if (remaining==1) state <= ValueDrain;
+                            else state <= cursor[2] ? ValueRead : Upper;
+                        end
+                    end
+                end
+                ValueDrain: if (valid && last_sum) begin
+                    if (slot_index+1'b1==slots) begin
+                        retired <= 0;
+                        cursor <= vector_ptr;
+                        state <= LoadSum;
+                    end else begin
+                        slot_index <= slot_index+1'b1;
+                        state <= Descriptor;
+                    end
+                end
+                // No external write until every multiply and add has retired.
+                LoadSum: state <= WriteSum;
+                WriteSum: if (ram_ready) begin
+                    if (last_sum) state <= Idle;
+                    else begin
+                        retired <= retired+1'b1;
+                        cursor <= cursor+4;
+                        state <= LoadSum;
+                    end
                 end
                 DotCheck: begin
                     if (bad_pointers || count!=0 || dot_end>ds_pkg::DmaRamEnd) state <= Failed;
@@ -219,6 +324,7 @@ module ds_residual_dma (
                 end
                 default: state <= Failed;
             endcase
+            if (retire_value && arithmetic_fault) state <= Failed;
         end
     end
 endmodule

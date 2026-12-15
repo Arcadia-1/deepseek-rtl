@@ -10,12 +10,14 @@ esac
 case "$variant" in
   small) defs=-DREDUCED ;;
   window) defs="-DREDUCED -DDS_LONG_WINDOW" ;;
-  window-prefill) defs="-DREDUCED -DDS_LONG_WINDOW -DDS_PREFILL -DDS_RESIDUAL -DDS_DOT" ;;
-  small-prefill) defs="-DREDUCED -DDS_PREFILL -DDS_RESIDUAL -DDS_DOT" ;;
-  prefill) defs="-DDS_PREFILL -DDS_RESIDUAL -DDS_DOT" ;;
+  window-prefill) defs="-DREDUCED -DDS_LONG_WINDOW -DDS_PREFILL -DDS_RESIDUAL -DDS_DOT -DDS_VALUES" ;;
+  small-prefill) defs="-DREDUCED -DDS_PREFILL -DDS_RESIDUAL -DDS_DOT -DDS_VALUES" ;;
+  prefill) defs="-DDS_PREFILL -DDS_RESIDUAL -DDS_DOT -DDS_VALUES" ;;
+  prefill-dot) defs="-DDS_PREFILL -DDS_RESIDUAL -DDS_DOT" ;;
+  prefill-dot-profile) defs="-DDS_PREFILL -DDS_RESIDUAL -DDS_DOT -DDS_PROFILE_PHASES" ; strip= ;;
   prefill-control) defs="-DDS_PREFILL -DDS_RESIDUAL" ;;
   prefill-control-profile) defs="-DDS_PREFILL -DDS_RESIDUAL -DDS_PROFILE_PHASES" ; strip= ;;
-  prefill-profile) defs="-DDS_PREFILL -DDS_RESIDUAL -DDS_DOT -DDS_PROFILE_PHASES" ; strip= ;;
+  prefill-profile) defs="-DDS_PREFILL -DDS_RESIDUAL -DDS_DOT -DDS_VALUES -DDS_PROFILE_PHASES" ; strip= ;;
   residual) defs=-DDS_RESIDUAL ; strip= ;;
   residual-profile) defs="-DDS_RESIDUAL -DDS_PROFILE_PHASES" ; strip= ;;
   projection-serial) defs="-DDS_PREFILL -DPROJECTION_PROBE=1" ;;

@@ -152,6 +152,18 @@ At BOS the six sums of squares cover 52,992 elements and the 64 query-key dots c
 
 Keep the per-image logs and snapshots in `full/build/layer0` private. Diagnostic images add `-profile` to the file prefix. Each of the three phase CSVs must reconcile all 15 phases and traffic categories with AXI totals. Hardware activation quantization is charged to each projection. The separate quant8 phase in tiled mode covers the local KV vector. Instrumentation changes code layout and adds MMIO fences. Use uninstrumented totals for performance claims and rerun the reduced prompt, long-window and official checkpoint gates separately.
 
+### Attention value sum
+
+[The private-stack measurement](https://github.com/Arcadia-1/deepseek-rtl/issues/22#issuecomment-7728424842) at a211b7f spent 28,756,299 instrumented cycles in attention heads. That phase also includes rotations, score calculation, exponentials and normalization. The new [value reduction](../full/hardware.md#attention-value-sum) changes only the weighted vector sum. Its speedup remains unmeasured.
+
+For S slots and D elements the controller reads S descriptors, S × D/2 aligned source lines and one additional line per half-line offset source. It writes D output words once per head. The extra 2 KiB of 1R1W SRAM receives S × D writes and S × D reads, including final readout. Count the CPU's two descriptor stores per slot and the impact of cache invalidations when measuring total traffic.
+
+On simhost run `make -C full stack-build values-soc-test values-real values-profile` serially. The [pin-level test](../full/tests/value_soc.py) first drives one 512-element head with 1, 3, 129 and 640 synthetic slots through both CPU stack configurations. It warms the destination cache before launch and requires every FP32 word and both unaligned neighbours to match after DMA. Each case must issue exactly 512 external writes and no weight bursts. These cases reuse three vectors. Their cycle counts include boot and token export and exclude attention score calculation.
+
+Both full-width BOS captures use the same private-stack top, tiled schedule and ordered dots. The `stack-dot` control uses `prefill-dot.elf` with CPU value sums. The `stack` candidate uses `prefill.elf` with DMA sums. Require all 30,724 BOS words and weight counters to agree. Report Lite reads, writes and cycles separately. Uninstrumented cycles and writes must fall without increased stack traffic. Report the 30 million cycle and 313,641 write goals independently.
+
+Compare each mode's `build/layer0/*-state.u32` with its matching profile snapshot. Retain both phase tables and compare end-to-end latency at the measured clock. BOS has only one visible slot. Require the reduced multi-position serial and tiled comparisons below, the 130-position window and separate checkpoint evidence before extrapolating to long prompts. The three-way integrated test above keeps CPU value sums in every arm to isolate dot products.
+
 ### Private stack experiment
 
 The clean serial residual run at [d405997](https://github.com/Arcadia-1/deepseek-rtl/issues/22#issuecomment-7723285510) attributed 1,645,681 of 1,936,911 Lite writes to the CPU stack. That count predates the ordered dot path. Measure the effect again on identical tiled firmware before enabling this option by default. The upper 8 KiB covers the two 640-element arrays of pointers and floats used during full-width attention plus 3 KiB of other stack space. The actual frame depth depends on the compiler. Deeper frames remain in external memory.
@@ -163,7 +175,7 @@ make -C full stack-build stack-structural stack-synth
 make -C full stack-real
 make -C full stack-profile
 cd full
-for mode in dot stack
+for mode in values stack
 do
   cmp "build/layer0/$mode-state.u32" "build/layer0/$mode-profile-state.u32"
 done

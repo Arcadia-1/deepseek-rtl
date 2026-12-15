@@ -54,7 +54,7 @@ if __name__ == '__main__':
     if sum(row['wrapper'] == 'ds_rom' for row in rows) != 2:
         raise ValueError('expected both coefficient tables')
     macros = [r for r in rows if r['wrapper'].startswith('ds_sram_')]
-    count = 28 if args.stack else 27 if prefill else 12
+    count = 29 if args.stack else 28 if prefill else 12
     if len(macros)!=count or 2*sum(r['ports']=='1RW' for r in macros)<=len(macros):
         raise ValueError(f'unexpected SRAM count, expected {count}, predominantly 1RW')
     banks = [r for r in macros if r['instance'].endswith('.vector_bank') and '.dense.' in r['instance']]
@@ -68,6 +68,10 @@ if __name__ == '__main__':
                              ports='1RW', write_granularity='8', read_clocks='1',
                              init_file='', file_sha256=''))
     if prefill:
+        expected.append(dict(instance=f'{top}.core.prefill.value_sums',
+                             wrapper='ds_sram_dp', depth='512', width='32', bits='16384',
+                             ports='1R1W', write_granularity='32', read_clocks='1',
+                             init_file='', file_sha256=''))
         # A shared ping-pong activation quantizer feeds every slot.
         expected.append(dict(instance=f'{top}.core.prefill.controller.quantizer.samples',
                              wrapper='ds_rf', depth='64', width='16', bits='1024',

@@ -481,6 +481,22 @@ static void prepare_query(const Layer*l,int layer,int pos){
 #endif
     }
 }
+#ifdef DS_VALUES
+// The CPU's private stack is outside the DMA aperture. Keep the scatter
+// list in linker-allocated RAM and fence its reuse at command completion.
+typedef struct { u32 address, probability; } ValueSlot;
+static ValueSlot values[WIN+KEEP] __attribute__((aligned(8)));
+_Static_assert(sizeof(ValueSlot)==8 && WIN+KEEP<=640 && D<=512 && D%32==0,
+               "attention value DMA dimensions");
+static void sum_values(int n,float *out){
+    IO[MixStreams]=(u32)(uintptr_t)values;
+    IO[MixVector]=(u32)(uintptr_t)out;
+    __asm__ volatile("" ::: "memory");
+    IO[MixStart]=D|(1u<<17)|((u32)n<<18);
+    (void)IO[MixCoeff];
+    __asm__ volatile("" ::: "memory");
+}
+#endif
 static void attention_heads(const Layer*l,int layer,int pos,float*w){
     int src=source_id(layer),count=compressed_count(src,pos);
     if(count>KEEP)count=KEEP;
@@ -503,12 +519,21 @@ static void attention_heads(const Layer*l,int layer,int pos,float*w){
             if(scores[i]>peak)peak=scores[i];
         }
         float sum=expf0(sink-peak);
+#ifndef DS_VALUES
         memset(res,0,D*sizeof(float));
+#endif
         for(int i=0;i<local+count;i++){
             float a=expf0(scores[i]-peak);sum+=a;
             float prob=bf(a);
+#ifdef DS_VALUES
+            values[i]=(ValueSlot){(u32)(uintptr_t)slots[i],bits(prob)};
+#else
             for(int j=0;j<D;j++)res[j]+=prob*slots[i][j];
+#endif
         }
+#ifdef DS_VALUES
+        sum_values(local+count,res);
+#endif
         float inv_sum=1.f/sum;
         for(int j=0;j<D;j++)res[j]=normalize_bf(res[j],sum,inv_sum);
         rotate(res,D,pos,src>=0,1);

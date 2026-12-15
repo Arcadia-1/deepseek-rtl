@@ -31,8 +31,15 @@ struct Bench {
     std::mt19937 rng{1214};
     static constexpr unsigned r=0x10004,v=0x30000;
     std::vector<uint32_t> mem=std::vector<uint32_t>(0x48000/4,0x7fc0ffff);
+    std::array<uint32_t,512> partial{};
+    unsigned sum_reads=0,sum_writes=0;
     void tick(){
-        t.clk=0;t.eval();t.clk=1;t.eval();t.clk=0;t.eval();
+        t.clk=0;t.eval();
+        require(!(t.sum_we && t.sum_re && t.sum_wa==t.sum_ra),"partial sum collision");
+        uint32_t rd=t.sum_rdata;
+        if(t.sum_re){rd=partial.at(t.sum_ra);sum_reads++;}
+        if(t.sum_we){partial.at(t.sum_wa)=t.sum_wdata;sum_writes++;}
+        t.clk=1;t.eval();t.sum_rdata=rd;t.clk=0;t.eval();
     }
     void reset(){
         t.rst_n=0;t.active=1;t.write_reg=t.ram_ready=0;
@@ -173,6 +180,123 @@ struct Bench {
         require(t.dot_result==0,"stale dot result after reset");
         dot(v,v,32);
     }
+    static constexpr unsigned list=0x40000;
+    static uint32_t command(unsigned n,unsigned slots){
+        return (slots<<18)|(1u<<17)|n;
+    }
+    void launch_values(unsigned n,unsigned slots,unsigned src=list,unsigned dst=v){
+        reg(2,src);reg(3,dst);reg(4,command(n,slots));
+    }
+    void values(unsigned n,unsigned slots,bool stall){
+        // Revisit and reorder three source vectors. Both alignments occur,
+        // with invalid data on either side of each live span.
+        std::fill(mem.begin(),mem.end(),0x7fc0ffffu);
+        std::array<unsigned,3> addr{r,0x13000,0x15004};
+        for(auto a:addr)for(unsigned j=0;j<n;j++){
+            float x=std::ldexp(float(int(rng()%65537)-32768),int(rng()%41)-36);
+            mem[a/4+j]=bf(x);
+        }
+        for(auto a:addr){
+            mem[a/4]=0x80000000;
+            mem[a/4+1]=0x00010000;
+        }
+        mem[r/4+2]=0x4b800000;mem[addr[1]/4+2]=bits(1.f);
+        mem[addr[2]/4+2]=0xcb800000;
+        std::vector<float> expected(n,0.f);
+        std::vector<unsigned> reads;
+        for(unsigned i=0;i<slots;i++){
+            unsigned a=addr[i<3?i:rng()%3];
+            uint32_t p=i<3?bits(1.f):i==3?0:bf(float(rng()%256)/256);
+            mem[list/4+2*i]=a;
+            mem[list/4+2*i+1]=p;
+            reads.push_back(list+8*i);
+            for(unsigned j=0;j<n;j++){
+                if(!j || !((a+4*j)&4))reads.push_back(a+4*j);
+                volatile float product=value(p)*value(mem[a/4+j]);
+                expected[j]+=product;
+            }
+        }
+        sum_reads=sum_writes=0;
+        launch_values(n,slots);
+        unsigned got=0,writes=0,cycles=0;
+        bool held=false;
+        uint64_t held_addr=0;
+        unsigned held_data=0,held_mask=0;
+        while(t.busy){
+            require(++cycles<50*(slots+1)*n && !t.fault,"unexpected value fault or timeout");
+            if(held)require(t.ram_valid && t.ram_addr==held_addr && t.ram_strb==held_mask &&
+                            (!held_mask || t.ram_wdata==held_data),"unstable value transfer");
+            t.ram_ready=!stall || (rng()&3)==0;
+            held=t.ram_valid && !t.ram_ready;
+            if(t.ram_valid){
+                held_addr=t.ram_addr;held_data=t.ram_wdata;held_mask=t.ram_strb;
+                if(t.ram_strb){
+                    require(got==reads.size() && sum_writes==slots*n &&
+                            writes<n && t.ram_strb==15 && t.ram_addr==v+4*writes,
+                            "premature or misplaced value write");
+                    require(t.ram_wdata==bits(expected[writes]),"value sum mismatch");
+                    if(t.ram_ready)writes++;
+                }else{
+                    require(got<reads.size() && t.ram_addr==reads[got],"extra or misplaced value read");
+                    unsigned k=(reads[got]&~7u)/4;
+                    t.ram_rdata=uint64_t(mem[k+1])<<32|mem[k];
+                    if(t.ram_ready)got++;
+                }
+            }
+            tick();
+        }
+        t.ram_ready=0;
+        require(!held && writes==n && sum_reads==n*slots && sum_writes==n*slots,
+                "value traffic mismatch");
+        if(!stall)require(cycles<=slots*(n+20)+2*n+4,"lost streaming throughput");
+    }
+    void bad_values(uint32_t address,uint32_t prob,uint32_t last,bool interrupt=false){
+        reset();
+        std::fill(mem.begin(),mem.end(),bits(1.f));
+        mem[list/4]=r;mem[list/4+1]=bits(1.f);
+        mem[list/4+2]=address;mem[list/4+3]=prob;
+        // Overflow is possible only on the second addition.
+        if(last==0x7f7f0000u)mem[r/4+31]=last;
+        mem[0x13000/4+31]=last;
+        launch_values(32,2);
+        t.ram_ready=1;
+        for(unsigned i=0;i<300 && !t.fault;i++){
+            require(!t.ram_strb,"external write before fault");
+            if(t.ram_valid){
+                unsigned k=(t.ram_addr&~7ULL)/4;
+                t.ram_rdata=uint64_t(mem.at(k+1))<<32|mem.at(k);
+            }
+            if(interrupt && i==24){reset();return;}
+            tick();
+        }
+        check_bad();
+    }
+    void value_tests(){
+        reset();
+        partial.fill(0x7fc00000);
+        values(32,1,false);values(32,3,true);
+        values(512,129,false);values(512,640,true);
+        reg(4,command(32,1));check_bad();
+        for(unsigned n:{0u,31u,33u,544u,0x10020u,0x10000020u}){
+            reset();launch_values(n,1);check_bad();
+        }
+        for(unsigned slots:{0u,641u}){reset();launch_values(32,slots);check_bad();}
+        for(unsigned src:{list+4,0x3dffff8u,0xfffffff8u,v-8}){
+            reset();launch_values(32,2,src);check_bad();
+        }
+        reset();launch_values(32,2,list,0x3dfff84);check_bad();
+        reset();reg(1,0);launch_values(32,2);check_bad();
+        for(auto p:{0x3f800001u,0xbf800000u,0x40000000u,0x7f800000u})
+            bad_values(0x13000,p,0);
+        for(auto a:{v-4,list-4,r+1,0x3dfff84u,0xfffffffcu})
+            bad_values(a,bits(1.f),0);
+        for(auto bad:{0x3f800001u,0x7fc00000u,0x7f7f0000u})
+            bad_values(0x13000,bits(1.f),bad);
+        bad_values(0x13000,bits(1.f),0,true);
+        values(32,2,true);
+        run(32,true);dot(r,v,32);
+        values(64,4,false);
+    }
     void run(unsigned n,bool expand){
         std::array<float,20> c{};
         auto next=[&](){return std::ldexp(float(int(rng()%131073)-65536),-16);};
@@ -249,7 +373,8 @@ int main(){
     b.reset();b.setup(32,0);b.t.ram_ready=1;b.t.ram_rdata=0;
     for(int i=0;i<7;i++)b.tick();
     b.reset();b.run(64,true);
-    b.dot_tests();b.t.final();
-    std::cout<<"PASS ordered BF16 dots 32..20480, line reuse, alias, reset and faults\\n";
+    b.dot_tests();b.value_tests();b.t.final();
+    std::cout<<"PASS attention value DMA, 1..640 slots, FP32 order, stalls, bounds and recovery\n";
+    std::cout<<"PASS ordered BF16 dots 32..20480, line reuse, alias, reset and faults\n";
     std::cout<<"PASS residual DMA 32/64/5120 columns, stalls, in-place updates, reset and faults\n";
 }
