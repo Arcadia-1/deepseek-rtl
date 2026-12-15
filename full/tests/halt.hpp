@@ -86,6 +86,14 @@ static int halt_test(){
     cases.push_back({load(40),tile?4u:0u,true});
     cases.push_back({load(41),tile?20u:0u,true});
     cases.push_back({load(46),tile?20480u:0u,true});
+    // Start a valid native operation, then issue an impossible transfer
+    // while the only producer of its inputs is the blocked CPU.
+    for(auto op : {load(12), load(14), store(11), store(13), store(28),
+                   store(29), store(31), store(1,2), store(2)}){
+        cases.push_back({op,access_fault,false,0x10100193,store(9,3)});
+    }
+    // An explicit software error still has to reach the host.
+    cases.push_back({store(2,2),42,false,0x10100193,store(9,3)});
     cases.push_back({store(2),0});
     cases.push_back({store(5),0x120});
     const auto exercise=[&](const Case &test){

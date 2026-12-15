@@ -124,8 +124,9 @@ module ds_soc #(
     wire blocked_by_dense = dbusy && port != ds_pkg::DenseResult && !moe_read;
     wire no_producer = (port == ds_pkg::DenseResult && !dbusy) ||
                        (moe_read && cmd_ready);
-    wire bad_command = (port == ds_pkg::MoeStart && !cmd_ready) ||
-                       (store && port == ds_pkg::GateTable && cmd_ready);
+    wire bad_order, is_shared;
+    wire bad_command = bad_order || (store && port == ds_pkg::GateTable && cmd_ready) ||
+                       (store && port == ds_pkg::HaltPort && !cmd_ready && cpu_wdata == 0);
     wire partial = store && !(&cpu_strb);
     wire io_fault = mmio && (bad_port || partial || blocked_by_dense || no_producer || bad_command);
     wire weight_fault = fenced && cpu_addr[31] && (store || dbusy);
@@ -186,7 +187,6 @@ module ds_soc #(
     logic [17:0] dense_rows;
     logic [1:0] fmt;
     logic [15:0] hidden_width, ffn_width;
-    logic is_shared;
     logic [31:0] head_word;
     logic [7:0] host_scale;
     wire [47:0] dma_addr, dense_addr;
@@ -284,6 +284,14 @@ module ds_soc #(
     wire [4:0] err;
     wire [63:0] unused_fixed;
     wire unused_done;
+    logic io_ready;
+    ds_moe_mmio protocol (
+        .clk(clk), .rst_n(rst_n), .idle(cmd_ready),
+        .port(port), .store(store), .commit(io && io_ready),
+        .hidden_blocks(cpu_wdata[7:0]), .host_gate(cpu_wdata[16]),
+        .packed_words(hidden_width[12:3]),
+        .shared_id(eid == 384), .shared(is_shared), .bad_order(bad_order)
+    );
     // An idle engine cannot consume a push or a DMA stream. Reject such
     // writes before the CPU can wait forever or a DMA can read a stale base.
     wire shape_ok = ds_pkg::valid_moe_shape(cpu_wdata[7:0], cpu_wdata[15:8]);
@@ -375,7 +383,6 @@ module ds_soc #(
         .done(unused_done),
         .error(err)
     );
-    logic io_ready;
     always_comb begin
         case (port)
             ds_pkg::TokenPort: io_ready = rd ? free_bus : token_ack;
@@ -418,7 +425,6 @@ module ds_soc #(
             halted <= 0;
             status <= 0;
             progress <= 0;
-            is_shared <= 0;
             page <= 0;
             head_word <= 0;
             host_scale <= 0;
@@ -447,11 +453,10 @@ module ds_soc #(
             halted <= 1;
             status <= 32'h101;
         end else begin
-            if (rd && port == ds_pkg::ExpertId && expert_valid) is_shared <= eid == 384;
             if (wr && ack)
                 case (port)
                     0:  page <= cpu_wdata[16:0];
-                    2: begin
+                    ds_pkg::HaltPort: begin
                         halted <= 1;
                         status <= cpu_wdata;
                     end
@@ -465,11 +470,11 @@ module ds_soc #(
                         hidden_width <= {3'b0, cpu_wdata[7:0], 5'd0};
                         ffn_width <= {3'b0, cpu_wdata[15:8], 5'd0};
                     end
-                    28: head_word <= cpu_wdata;
-                    29: host_scale <= cpu_wdata[7:0];
+                    ds_pkg::GateHigh: head_word <= cpu_wdata;
+                    ds_pkg::GateScale: host_scale <= cpu_wdata[7:0];
                     30: bank <= cpu_wdata[6:0];
                     default:
-                    if (port >= 16 && port < 28) begin
+                    if (port >= ds_pkg::FirstBase && port <= ds_pkg::LastBase) begin
                         if (port[0]) base[port[3:1]][47:32] <= cpu_wdata[15:0];
                         else base[port[3:1]][31:0] <= cpu_wdata;
                     end

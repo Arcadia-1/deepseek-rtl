@@ -28,7 +28,7 @@ grep -q '_90_lcu_brent_kung' "$(yosys-config --datdir)/techmap.v" || {
 }
 exclude=$("${PYTHON:-python3}" full/flow/cells.py "$d")
 sources="rtl/ds_bf_round.sv rtl/ds_dot8.sv rtl/ds_dot32.sv full/rtl/ds_store_queue.sv rtl/ds_quant.sv rtl/ds_swiglu.sv full/rtl/ds_stream_dma.sv full/rtl/ds_axi_bridge.sv"
-sources="$sources full/rtl/ds_fp8_block.sv full/rtl/ds_host_output.sv full/rtl/ds_residual_dma.sv"
+sources="$sources full/rtl/ds_fp8_block.sv full/rtl/ds_host_output.sv full/rtl/ds_residual_dma.sv full/rtl/ds_moe_mmio.sv"
 completed=
 add_memory_block() {
     # Keep licensed inputs isolated by block, including when both run.
