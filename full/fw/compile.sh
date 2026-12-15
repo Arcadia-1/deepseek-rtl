@@ -5,6 +5,12 @@ strip=-Wl,--strip-all
 cpu=generic_rv32+m+c
 case "$1" in
   small) defs=-DREDUCED ;;
+  window) defs="-DREDUCED -DDS_LONG_WINDOW" ;;
+  window-prefill) defs="-DREDUCED -DDS_LONG_WINDOW -DDS_PREFILL" ;;
+  small-prefill) defs="-DREDUCED -DDS_PREFILL" ;;
+  prefill) defs=-DDS_PREFILL ;;
+  projection-serial) defs="-DDS_PREFILL -DPROJECTION_PROBE=1" ;;
+  projection-tiled) defs="-DDS_PREFILL -DPROJECTION_PROBE=4" ;;
   probe) defs=-DPROBE ;;
   moe-probe) defs=-DMOE_PROBE ;;
   profile) defs=-DDS_PROFILE_PHASES ; strip= ;;

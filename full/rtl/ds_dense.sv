@@ -1,7 +1,8 @@
 // One 64 or 256-bit weight beat per accepted transfer. The 1214 graph uses K
 // divisible by 32. Each lane forms an exact product before Q40.56 alignment.
 module ds_dense #(
-    parameter integer Lanes = ds_pkg::DenseLanes
+    parameter integer Lanes = ds_pkg::DenseLanes,
+    parameter integer MaxK = 32768
 ) (
     input logic clk,
     input logic rst_n,
@@ -43,6 +44,8 @@ module ds_dense #(
     logic signed [95:0] acc;
     wire fp8 = fmt == 2;
     localparam integer BankBits = $clog2(Lanes);
+    localparam integer VectorBits = $clog2(MaxK/Lanes);
+    localparam integer ScaleBits = $clog2(MaxK/32);
     localparam integer Groups = Lanes/8;
     localparam integer Stages = Lanes==32 ? 7 : 5;
     wire [5:0] lanes = fp8 ? 6'(Lanes) : fmt == 1 ? 6'(Lanes / 2) : 6'(Lanes / 4);
@@ -71,18 +74,18 @@ module ds_dense #(
     wire [14:BankBits] rd_col = take ? (last ? 0 : next_col[14:BankBits]) : col[14:BankBits];
     wire [16*Lanes-1:0] vec;
     wire push_x = state == IDLE && push && !start;
-    wire load_x = push_x && !wr[15];
+    wire load_x = push_x && wr < 16'(MaxK);
     for (genvar b = 0; b < Groups; b = b + 1) begin : bank
         wire write_bank = load_x && (int'(wr[BankBits-1:0]) >> 3)==b;
         ds_sram_sp #(
             .Width(128),
             .WordBits(16),
-            .Depth(32768/Lanes)
+            .Depth(MaxK/Lanes)
         ) vector_bank (
             .clk(clk),
             .en (rst_n && (write_bank || (state == IDLE && start) || take)),
             .mask(write_bank ? (8'b1 << wr[2:0]) : 8'd0),
-            .addr(write_bank ? wr[14:BankBits] : rd_col),
+            .addr(VectorBits'(write_bank ? wr[14:BankBits] : rd_col)),
             .wd ({8{x}}),
             .rd (vec[128*b+:128])
         );
@@ -100,7 +103,7 @@ module ds_dense #(
     wire write_scale = packed_scales ? take && fill && fp8 : state == SCALE && ready;
     ds_sram_sp #(
         .Width(8),
-        .Depth(1024)
+        .Depth(MaxK/32)
     ) scale_bank (
         .clk(clk),
         // Prefetch scale zero when retiring a row, including after a
@@ -108,7 +111,7 @@ module ds_dense #(
         .en (rst_n && (write_scale || (fp8 && !fill && take) ||
                        (fp8 && valid && consume && !(&row[4:0])))),
         .mask(write_scale),
-        .addr(write_scale ? col[14:5] : rd_col[14:5]),
+        .addr(ScaleBits'(write_scale ? col[14:5] : rd_col[14:5])),
         .wd (packed_scales ? fetched_scale : data[7:0]),
         .rd (cached_scale)
     );
@@ -245,7 +248,7 @@ module ds_dense #(
             pipe <= {pipe[Stages-2:0], take};
             // Keep an overflow sentinel until start. No excess push can
             // overwrite vector zero or wrap back to a legal K.
-            if (push_x && wr <= 16'd32768) wr <= wr + 1'b1;
+            if (push_x && wr <= 16'(MaxK)) wr <= wr + 1'b1;
             if (pipe[Stages-1]) acc <= total[95:0];
             case (state)
                 IDLE:
@@ -257,7 +260,7 @@ module ds_dense #(
                     acc <= 0;
                     ptr <= weights;
                     srow <= scales;
-                    if(push || fmt==3 || nrows==0 || width_k==0 || width_k>32768 ||
+                    if(push || fmt==3 || nrows==0 || width_k==0 || width_k>16'(MaxK) ||
                        width_k[4:0]!=0 || wr!=width_k) begin
                         fault <= 1;
                         state <= IDLE;
@@ -293,7 +296,8 @@ module ds_dense #(
                     row <= row + 1'b1;
                     if (&row[4:0]) srow <= srow + {37'd0, width_k[15:5]};
                     if (row + 1'b1 >= nrows) state <= IDLE;
-                    else state <= fp8 && (&row[4:0]) ? SCALE : WEIGHT;
+                    else if (fp8 && (&row[4:0])) state <= SCALE;
+                    else state <= WEIGHT;
                 end
                 default: begin
                     state <= IDLE;

@@ -94,7 +94,7 @@ int main(int argc,char **argv)try{
 #ifdef DS_BURST
     struct Read {uint64_t addr,due; unsigned beats,width;};
     std::deque<Read> queue;
-    uint64_t beats=0,bursts=0,peak=0,gaps=0,first=UINT64_MAX,last=0;
+    uint64_t burst_bytes=0,beats=0,bursts=0,peak=0,gaps=0,first=UINT64_MAX,last=0;
     t.w_axi_arready=t.w_axi_rvalid=t.w_axi_rlast=t.w_axi_rresp=0;
 #endif
     t.clk=0;t.rst_n=0;t.m_axi_rvalid=0;t.m_axi_bvalid=0;
@@ -142,28 +142,55 @@ int main(int argc,char **argv)try{
     };
     std::vector<Boundary> boundaries;
 #ifndef DS_BURST
-    constexpr uint64_t bursts=0,beats=0,first=0,last=0;
+    constexpr uint64_t burst_bytes=0,bursts=0,beats=0,first=0,last=0;
 #endif
     uint32_t previous=~0u;
     const char *columns=std::getenv("DS_LOGITS");
     std::ofstream logits;
+    unsigned vocab=129280;
     if(columns){
-        if(std::string(columns)!="129280" || snapshot)
-            throw std::runtime_error("AXI logit export requires DS_LOGITS=129280 and release firmware");
+        uint32_t hidden;
+        std::memcpy(&hidden,at(0x05800008u),4);
+#ifdef DS_PREFILL_TEST
+        if(hidden==32)vocab=64;
+#endif
+        if((hidden!=5120 && vocab!=64) || std::string(columns)!=std::to_string(vocab) || snapshot)
+            throw std::runtime_error("logit trace requires a matching firmware image and vocabulary");
         logits.open(std::string(argv[1])+"/logits.f32",std::ios::binary);
         if(!logits)throw std::runtime_error("cannot create logit trace");
     }
+#ifdef DS_PREFILL_TEST
+    // A reduced record is 20 bytes of packed KV and 20 bytes of index
+    // data. Track individual byte strobes, including the upper word lane.
+    const bool reduced=columns && vocab==64;
+    constexpr uint64_t kv_base=uint64_t(16)<<28,kv_limit=uint64_t(24)<<28;
+    constexpr uint64_t complete_record=(1ULL<<40)-1;
+    std::array<std::array<uint64_t,256>,4> written{};
+    uint32_t prompt_size=0;
+    if(reduced)std::memcpy(&prompt_size,at(0x05800000u),4);
+    const bool trace_queries=reduced && prompt_size>64;
+    bool sparse_replay=false;
+#endif
     uint64_t limit=std::getenv("DS_LIMIT")?strtoull(std::getenv("DS_LIMIT"),nullptr,10):UINT64_MAX;
     for(;n<limit && !t.halted && !t.trap;n++){
         if(profile && previous!=t.progress){
             previous=t.progress;
-            if(snapshot)boundaries.push_back({previous>>28,n,reads,writes,bursts,beats});
-            std::cerr<<"pos="<<((previous>>8)&0xfffff)<<" layer="<<(previous&255)
-                     <<" cycles="<<n<<" reads="<<reads<<" writes="<<writes;
-#ifdef DS_BURST
-            std::cerr<<" beats="<<beats<<" bursts="<<bursts;
+#ifdef DS_PREFILL_TEST
+            if(trace_queries && (previous>>30)){
+                std::cerr<<"KV_QUERY tag="<<(previous>>30)<<" pos="<<((previous>>8)&0xfffff)
+                         <<" layer="<<(previous&255)<<"\n";
+            }else
 #endif
-            std::cerr<<"\n";
+            {
+                if(snapshot)boundaries.push_back({previous>>28,n,reads,writes,bursts,beats});
+                std::cerr<<"pos="<<((previous>>8)&0xfffff)<<" layer="<<(previous&255)
+                         <<" cycles="<<n<<" reads="<<reads<<" writes="<<writes;
+#ifdef DS_BURST
+                std::cerr<<" beats="<<beats<<" bursts="<<bursts<<" bytes="<<burst_bytes
+                         <<" lite_weights="<<weight_reads;
+#endif
+                std::cerr<<"\n";
+            }
         }
         if(snapshot && t.progress==1)break;
         unsigned v=rnd();
@@ -223,25 +250,90 @@ int main(int argc,char **argv)try{
         uint64_t ra=t.m_axi_araddr;
         if(t.m_axi_awvalid && t.m_axi_awready){aw=true;addr=t.m_axi_awaddr;}
         if(t.m_axi_wvalid && t.m_axi_wready){w=true;data=t.m_axi_wdata;mask=t.m_axi_wstrb;}
+#ifdef DS_PREFILL_TEST
+        if(reduced && !tokens){
+            const unsigned layer=t.progress&255;
+            if(aw && w && addr>=kv_base && addr<kv_limit){
+                unsigned src=(addr-kv_base)>>29;
+                unsigned idx=((addr-kv_base)>>9)&0xfffff;
+                unsigned off=addr&511;
+                if(idx>=256 || off>32 || layer!=2+6*src || (mask!=15 && mask!=240))
+                    throw std::runtime_error("bad compressed write geometry or producer layer");
+                uint64_t strobes=uint64_t(mask)<<off;
+                if(written[src][idx]&strobes)throw std::runtime_error("duplicate compressed byte write");
+                written[src][idx]|=strobes;
+            }
+            if(ar && ra>=kv_base && ra<kv_limit){
+                unsigned src=(ra-kv_base)>>29;
+                unsigned idx=((ra-kv_base)>>9)&0xfffff;
+                if(idx>=256 || (ra&511)>32 || written[src][idx]!=complete_record)
+                    throw std::runtime_error("invalid or incomplete compressed record read");
+                const unsigned pos=(t.progress>>8)&0xfffff;
+                if(trace_queries){
+                    // Later positions in this tile can already have fully
+                    // written records. Completion alone cannot prove causality.
+                    unsigned visible=(pos+1)/(src==3 ? 1 : 2);
+                    bool correct_layer=layer==2+6*src ||
+                        (src==3 && layer>=24 && layer<=36 && layer%4==0);
+                    if((t.progress>>30)!=2 || pos>=prompt_size || !correct_layer || idx>=visible)
+                        throw std::runtime_error("compressed read outside current query prefix");
+                }
+                // These lanes contain index data exclusively. Observe a
+                // post-pruning search after position 127 through external AR.
+                if(src==3 && (ra&511)>=24 && pos>=128 &&
+                   (layer==24 || layer==28 || layer==32 || layer==36))
+                    sparse_replay=true;
+            }
+        }
+#endif
         if(t.token_valid && t.token_ready){
             if(columns){
                 // Sample committed write-through RAM on the token handshake.
-                for(unsigned pos=0;pos<129280*4;pos+=4096){
+                for(unsigned pos=0;pos<vocab*4;pos+=4096){
                     auto page=pages.find((0x05400000u+pos)>>12);
                     if(page==pages.end())throw std::runtime_error("missing logit page");
-                    unsigned left=129280*4-pos;
+                    unsigned left=vocab*4-pos;
                     logits.write(reinterpret_cast<const char*>(page->second.data()),left<4096?left:4096);
                 }
                 logits.flush();
                 if(!logits)throw std::runtime_error("logit export failed");
             }
+#ifdef DS_PREFILL_TEST
+            // Read only the architecturally committed prefix of the four
+            // compressed stores at the first output, never DUT state.
+            if(reduced && !tokens){
+                const auto plen=prompt_size;
+                if(!plen || plen>256)throw std::runtime_error("bad reduced prompt size");
+                std::ofstream kv(std::string(argv[1])+"/prefix.bin",std::ios::binary);
+                for(unsigned src=0;src<4;src++){
+                    uint64_t start=uint64_t(16+2*src)<<28;
+                    unsigned count=src==3 ? plen : plen/2;
+                    for(unsigned j=0;j<256;j++){
+                        if(written[src][j]!=(j<count?complete_record:0))
+                            throw std::runtime_error("incomplete or out-of-prefix compressed record");
+                        if(j>=count)continue;
+                        auto p=start+512*j;
+                        if(!pages.count(p>>12))throw std::runtime_error("missing KV page");
+                        kv.write(reinterpret_cast<const char*>(at(p)),512);
+                    }
+                }
+                kv.close();
+                if(!kv)throw std::runtime_error("KV prefix export failed");
+                std::cerr<<"KV_CHECK window_crossed="<<(plen>128)
+                         <<" sparse_replay="<<sparse_replay<<"\n";
+            }
+#endif
+            if(profile || columns)
+                std::cerr<<"TOKEN_TIMING index="<<tokens<<" cycles="<<(n+1)
+                         <<" beats="<<beats<<" bytes="<<burst_bytes<<" reads="<<reads
+                         <<" writes="<<writes<<" lite_weights="<<weight_reads<<"\n";
             std::cout<<"TOKEN "<<t.token_id<<std::endl;tokens++;
         }
         t.clk=1;t.eval();t.clk=0;
 #ifdef DS_BURST
         if(take_r){
             t.w_axi_rvalid=0;
-            last=n;beats++;queue.front().addr+=queue.front().width;
+            last=n;beats++;burst_bytes+=queue.front().width;queue.front().addr+=queue.front().width;
             if(--queue.front().beats==0)queue.pop_front();
         }
 #endif

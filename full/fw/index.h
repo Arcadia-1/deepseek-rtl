@@ -10,8 +10,11 @@ static volatile u32 *slot_at(int src,int index){
     return (volatile u32*)(uintptr_t)(0x10000000u+slot_offset(index));
 }
 
-static float iq[IH*ID],iw[IH],ik[ID],gather[KEEP][D];
+static float iq[IH*ID],ik[ID];
+#ifndef DS_PREFILL
+static float iw[IH],gather[KEEP][D];
 static unsigned char candidate[(MAXLEN+BS-1)/BS];
+#endif
 static int chosen[KEEP];
 typedef struct {float score;int idx;} Hit;
 static Hit positions[KEEP],blocks[BLOCKS];
@@ -51,7 +54,12 @@ static void select_slots(const Layer*l,int layer,int src,int pos,int count){
     if(count<=KEEP){
         for(int i=0;i<count;i++)chosen[i]=i;
     }else{
+#ifdef DS_PREFILL
+        // QB will read the same unmodified rank vector later in the layer.
+        projection_one(l->iq,qr,iq,IH*ID,Q);
+#else
         linear(l->iq,qr,iq,IH*ID,Q,FP8,1);
+#endif
         float factor=invsqrt((float)(IH*ID));
         for(int h=0;h<IH;h++){
             rotate(iq+h*ID,ID,pos,1,0);

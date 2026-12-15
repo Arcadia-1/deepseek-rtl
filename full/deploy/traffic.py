@@ -34,10 +34,16 @@ def main():
     parser.add_argument('--target-tps', type=float, default=1., help='design scenario, not measured')
     parser.add_argument('--tokens', type=int, default=1, help='prompt length or independent decode streams')
     parser.add_argument('--prefill', action='store_true', help='run the vocabulary head only at the last position')
+    parser.add_argument('--projection-dma', action='store_true',
+                        help='model the four-slot burst implementation, sharing only FP8 attention')
     parser.add_argument('--tile', type=int, choices=(1, 2, 4, 8, 16, 32), default=1)
     parser.add_argument('--channels', type=int, choices=(1, 2, 4, 8), default=1)
     parser.add_argument('--routes', choices=('same', 'uniform', 'disjoint'), default='uniform')
     args = parser.parse_args()
+    if args.projection_dma:
+        if not args.prefill or args.channels!=1 or args.tile not in (1,4):
+            parser.error('--projection-dma requires --prefill, one channel and a four-position tile')
+        args.tile = 4
     numbers = (args.mhz, args.efficiency, args.target_tps)
     if args.tokens < 1 or not all(math.isfinite(x) and x > 0 for x in numbers) or args.efficiency > 1:
         parser.error('expected finite positive numbers and efficiency <= 1')
@@ -49,7 +55,9 @@ def main():
     print(f'Scenario {args.mhz:g} MHz, {args.channels} x 256 bits, {hz*bw/1e9:.3f} GB/s')
     print(f'{"Prefill" if args.prefill else "Independent decode"} tokens={args.tokens} '
           f'T={args.tile}, routes={args.routes}')
-    if args.tile > 1 or args.channels > 1:
+    if args.projection_dma:
+        print('Projection DMA budget only. All routed and shared experts execute per position.')
+    elif args.tile > 1 or args.channels > 1:
         print('Architectural projection only. Assumes replicated arithmetic and balanced channels.')
     print('Excludes scales, gate, index, Engram, compression, CPU and cache/KV.')
     routed, active = config['n_routed_experts'], config['n_activated_experts']
@@ -57,6 +65,8 @@ def main():
     def group(name, t, last):
         if name == 'BF16 vocabulary head' and args.prefill:
             return (1, 1.) if last else (0, 0.)
+        if args.projection_dma:
+            return t, 1 if name=='FP8 attention' else t
         if name != 'FP4 routed experts':
             return t, 1.
         if args.routes == 'same' or t == 1:

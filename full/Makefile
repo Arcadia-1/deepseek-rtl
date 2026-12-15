@@ -28,7 +28,7 @@ lint: | build
 	verilator --lint-only -Wall --top-module ds_wide_dma $(MEM) rtl/ds_wide_dma.sv
 	verilator --lint-only -Wall --top-module ds_store_queue rtl/ds_store_queue.sv
 	verilator --lint-only -Wall --top-module ds_axi_bridge $(MEM) rtl/ds_axi_bridge.sv rtl/ds_weight_map.sv
-build/%.elf: fw/model.h fw/index.h fw/main.c fw/link.ld fw/compile.sh | build
+build/%.elf: fw/model.h fw/index.h fw/projection.h fw/prefill.h fw/main.c fw/link.ld fw/compile.sh | build
 	PYTHON=$(PYTHON) sh fw/compile.sh $*
 $(SIM): $(RTL) $(ROM) sim/ram.cpp | build
 	verilator --cc --exe --build -j 4 -O3 $(SIM_FLAGS) --top-module ds_soc -Mdir build/obj $(RTL) "$(CURDIR)/sim/ram.cpp" >build/cc.log 2>&1 || { tail -40 build/cc.log; exit 1; }
@@ -177,3 +177,37 @@ build/burst-word/Vds_soc_burst: $(RTL) $(ROM) sim/axi.cpp tests/halt.hpp | build
 .PHONY: cpu-compare
 cpu-compare: $(BURST) build/burst-word/Vds_soc_burst build/im-control.elf build/symbols.elf audit
 	$(PYTHON) tests/cpu_compare.py
+
+PREFILL = build/prefill/Vds_soc_burst
+$(PREFILL): $(RTL) $(ROM) sim/axi.cpp tests/halt.hpp | build
+	verilator --cc --exe --build -j 4 -O3 $(SIM_FLAGS) "-GPrefill=1'b1" -CFLAGS "-DDS_BURST -DDS_PREFILL_TEST" --top-module ds_soc_burst -Mdir build/prefill $(RTL) "$(CURDIR)/sim/axi.cpp" >build/prefill-cc.log 2>&1 || { tail -40 build/prefill-cc.log; exit 1; }
+
+.PHONY: fp8-block-test projection-test prefill-test prefill-structural prefill-synth
+build/fp8-block/Vds_fp8_block: ../rtl/ds_rf.sv rtl/ds_fp8_block.sv tests/fp8_block.cpp | build
+	verilator -Wall --cc --exe --build -j 4 -O3 --top-module ds_fp8_block -Mdir build/fp8-block ../rtl/ds_rf.sv rtl/ds_fp8_block.sv "$(CURDIR)/tests/fp8_block.cpp"
+fp8-block-test: build/fp8-block/Vds_fp8_block
+	$<
+projection-test: | build
+	iverilog -g2012 -DDS_CHECK_SRAM -s projection_test -o build/projection $(MEM) rtl/ds_dense.sv rtl/ds_fp8_block.sv rtl/ds_projection_dma.sv tests/projection_dma.sv
+	vvp build/projection
+.PHONY: prefill-build prefill-window-build
+prefill-build: fp8-block-test projection-test $(PREFILL) build/small.elf build/small-prefill.elf build/prefill.elf
+	cd .. && full/$(PREFILL) --halt-test
+prefill-test: prefill-build
+	$(PYTHON) tests/prefill.py
+.PHONY: projection-real prefill-window
+prefill-window-build: $(PREFILL) build/window.elf build/window-prefill.elf
+prefill-window: prefill-window-build
+	$(PYTHON) tests/prefill.py --case window
+projection-real: $(PREFILL) $(BURST) build/probe.elf build/projection-serial.elf build/projection-tiled.elf audit
+	DS_BURST=1 $(PYTHON) tests/probe.py --axi --projection
+prefill-structural: | build
+	verilator --lint-only $(VL) "-GPrefill=1'b1" --top-module ds_soc_burst $(RTL)
+	sed -e 's/^hierarchy /chparam -set Prefill 1 ds_soc_burst; hierarchy /' -e 's@build/hierarchy.json@build/prefill-hierarchy.json@' flow/structural.ys >build/prefill.ys
+	cd .. && yosys -ql full/build/prefill-structural.log full/build/prefill.ys
+	grep 'Found 0 SCCs' build/prefill-structural.log
+	$(PYTHON) flow/memory.py --prefill
+prefill-synth: | build
+	sed -e 's/^hierarchy /chparam -set Prefill 1 ds_soc_burst; hierarchy /' -e 's@build/burst-stat.txt@build/prefill-stat.txt@' -e 's@soc_burst_generic.v@soc_prefill_generic.v@' burst.ys >build/prefill-synth.ys
+	cd .. && yosys -ql full/build/prefill-synthesis.log full/build/prefill-synth.ys >full/build/prefill-errors.log 2>&1 || { tail -24 full/build/prefill-errors.log; exit 1; }
+	cat build/prefill-stat.txt

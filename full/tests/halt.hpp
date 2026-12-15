@@ -15,6 +15,10 @@ static int halt_test(){
     // Reconfigure and boot after each soft clear, including a return to fault.
     struct Case { uint32_t instruction, status; };
     const Case cases[] = {
+#ifdef DS_PREFILL_TEST
+        {0x0a00a023,0x121}, // sw x0,160(x1)  projection without descriptors
+        {0x0a008023,0x121}, // sb x0,160(x1)  partial doorbell
+#endif
         {0x00002183,0x303}, // lw x3,0(x0)   return DECERR after progress
         {0x0040a183,0},     // lw x3,4(x1)   read token port, stop with x3
         {0x0000aa23,0x120}, // sw x0,20(x1)  zero-size dense
