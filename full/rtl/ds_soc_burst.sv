@@ -133,7 +133,7 @@ module ds_soc_burst #(
         .CacheBits (CacheBits),
         .DenseLanes(32)
     ) core (
-        .rst_n(core_rst_n),
+        .rst_n(rst_n && core_rst_n),
         .halted(core_halted),
         .status(core_status),
         .token_valid(core_valid),

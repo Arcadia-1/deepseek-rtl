@@ -94,7 +94,7 @@ module ds_soc_axi #(
         .CacheBits (CacheBits),
         .DenseLanes(8)
     ) core (
-        .rst_n(core_rst_n),
+        .rst_n(rst_n && core_rst_n),
         .halted(core_halted),
         .status(core_status),
         .token_valid(core_valid),
