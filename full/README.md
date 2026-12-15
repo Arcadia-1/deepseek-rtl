@@ -23,6 +23,15 @@ make verify-real
 
 Run `make cpu-compare` on the shared host after the main numerical regression. This replays block 0 three times using the same posted-write and wide MoE datapaths. It reports ELF .text size and cycles, reads and writes for RV32IM with 4-byte and 8-byte lines, then RV32IMC with 8-byte lines. Keep the three logs under build/line*.log. The Lite totals include scalar weight accesses and are sensitive to layout and stalls.
 
+### Burst fault recovery and throughput
+
+On simhost, run `make burst-test` and `make burst-proof` from `full/`. Both are part of `make verify`. Run `make burst-stress` for just the seeded traffic test.
+
+- [The pin-level slave](tests/stream_stress.cpp) stalls the first address, fills all 16 read credits before returning data and assigns each burst a 30–80 cycle minimum delay. Ordered responses may wait longer behind prior bursts. Three fixed seeds exercise AR stalls, response gaps, consumer pauses, 4 KiB crossings and repeated FIFO wraps. Each accepted local byte is checked against its logical offset. Unused narrow lanes contain deliberately incorrect bytes.
+- Stop with the 32-word FIFO full, repeat with a late DECERR, and abort with the sixteenth address stalled. Early clear must leave every outstanding transfer intact. Require clean drain for a normal stop and a sticky fault for both error cases. Each recovery reads the same offsets with new data without a hardware reset.
+- The continuous 128 KiB aligned case requires at least 80% payload utilization from the first address offer through the final local transfer. Divide payload bytes by 32 times the reported cycle count. This isolates the reader and excludes real memory-controller contention, compute stalls, scale traffic and chip timing.
+- [The formal harness](tests/stream_contract.sv) leaves clear, abort, stop, mapping and response inputs unconstrained for safety checks. [The Yosys script](tests/stream_contract.ys) requires three bounded proofs, one temporal induction result and two reachable witnesses in `build/stream-proof.log`. The bounded runs check 12 steps at four and sixteen credits and seven steps for the independent first-address oracle. Induction at sixteen credits covers control, FIFO accounting, response faults and address stability. It excludes payload values, address bounds and eventual progress. The separate witnesses require credit saturation and delivery following a stalled address, abort, drain and clear.
+
 ### Partial-checkpoint tests
 
 | Target | Coverage |
