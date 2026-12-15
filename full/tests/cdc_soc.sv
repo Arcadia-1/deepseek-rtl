@@ -2,9 +2,14 @@
 // real RV32 dense projection, interrupt it with DECERR and hold its tail.
 module cdc_soc_test;
     logic core_clk = 0, mem_clk = 0, hard_rst_n = 0;
-    integer half_period = 3;
+    logic slow_mem = 0;
     always #5 core_clk = !core_clk;
-    always #(half_period) mem_clk = !mem_clk;
+    // Select between literal, strictly positive delays. The selection
+    // changes only during coordinated hard reset.
+    always begin
+        if (slow_mem) #7 mem_clk = !mem_clk;
+        else #3 mem_clk = !mem_clk;
+    end
     wire core_rst_n, mem_rst_n;
     logic cfg_valid = 0, cfg_run = 0, fault_clear = 0, token_ready = 0;
     logic [7:0] cfg_data;
@@ -150,13 +155,23 @@ module cdc_soc_test;
         #3000000 $fatal(1,"two-clock SoC timeout");
     end
     initial begin
+        time previous_edge;
         for (integer i=0; i<2; i=i+1) begin
             hard_rst_n = 0;
-            half_period = i==0 ? 3 : 7;
+            slow_mem = i==1;
             repeat (8) @(negedge core_clk);
             #1 hard_rst_n = 1;
             wait(core_rst_n && mem_rst_n);
+            @(posedge mem_clk);
+            previous_edge = $time;
+            repeat (2) begin
+                @(mem_clk);
+                if ($time-previous_edge != (i==0 ? 64'd3 : 64'd7))
+                    $fatal(1,"unexpected memory clock half-period");
+                previous_edge = $time;
+            end
             recover();
+            $display("PASS CDC recovery core_period=10 mem_period=%0d",i==0 ? 6 : 14);
         end
         $display("PASS two-clock SoC dense DECERR, delayed drain, restart and exact 64.0");
         $finish;
