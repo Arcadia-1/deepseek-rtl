@@ -25,7 +25,7 @@ from vectors import FP8,quantize
 import vectors as v
 from checkpoint import routing
 
-root=ROOT/'build/layer0'
+cache=ROOT/'build/layer0-ranges'
 audit=ROOT/'build/audit'
 profile=os.getenv('DS_PROFILE')=='1'
 im_control=os.getenv('DS_IM_CONTROL')=='1'
@@ -45,11 +45,14 @@ if mix_mode:
     if tiled:
         stem='prefill-control' if mix_mode=='control' else 'prefill'
         executable=ROOT/'build'/(stem+('-profile.elf' if profile else '.elf'))
+backend='burst' if os.getenv('DS_BURST') else 'axi'
+variant=('-im' if im_control else '')+('-profile' if profile else '')
+root=ROOT/'build/layer0' if (cache_mode or mix_mode) else ROOT/'build'/('layer0-'+backend+variant)
 diagnostic=profile or im_control or mix_mode in ('dma','serial') or tiled
 snapshot_tag=mix_mode or cache_mode
 if mix_mode and profile:snapshot_tag+='-profile'
 hashes=json.loads((ROOT/'tests/layer0-ranges.json').read_text())
-regions={tuple(map(int,key.split('-'))):root/key for key in hashes}
+regions={tuple(map(int,key.split('-'))):cache/key for key in hashes}
 _,base,_,name,_=list(layout())[2]
 h,t=header(ROOT/'build/headers'/name)
 bos_digest='d1226f4f5eddd940a83c541d8b06ec19cf8c8111d759276710868d6e7ba21242'
@@ -71,6 +74,7 @@ def fetch(path,shard,lo,hi,digest):
 
 def prepare():
     root.mkdir(exist_ok=True)
+    cache.mkdir(exist_ok=True)
     ram={'tensors.bin':0x4000000,'map.bin':0x5100000,'hash.bin':0x5200000,
          'prompt.bin':0x5800000,'rope.bin':0x20000000}
     assert struct.unpack_from('<I',(audit/'prompt.bin').read_bytes(),12)[0]==0
@@ -92,8 +96,8 @@ def prepare():
     _,embed,_,shard,_=list(layout())[1]
     start,table=header(ROOT/'build/headers'/shard)
     first=start+table['embed.weight']['data_offsets'][0]
-    fetch(root/'embedding',shard,first,first+10240,bos_digest)
-    lines.append(f"W {embed+first} {root/'embedding'}")
+    fetch(cache/'embedding',shard,first,first+10240,bos_digest)
+    lines.append(f"W {embed+first} {cache/'embedding'}")
     for (lo,hi),path in regions.items():
         fetch(path,name,lo,hi,hashes[path.name])
         lines.append(f'W {base+lo} {path}')
@@ -154,7 +158,7 @@ def mix(op,x):
         comb/=comb.sum(0,keepdims=True)+1e-6
     return pre,post,comb
 def bos():
-    e=(np.fromfile(root/'embedding','<u2').astype('<u4')<<16).view('<f4').astype(float)
+    e=(np.fromfile(cache/'embedding','<u2').astype('<u4')<<16).view('<f4').astype(float)
     res=np.tile(e,(4,1))
     pre,post,comb=mix('attn',res)
     x=norm('attn_norm',e)

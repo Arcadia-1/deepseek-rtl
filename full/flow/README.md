@@ -32,7 +32,9 @@ For technology-independent checks, `make synth` from the repository root produce
 1. [ics55.py](ics55.py) downloads the pinned [ICsprout55 release](https://github.com/openecos-projects/icsprout55-pdk/releases/tag/v2-2026.10.28) into the ignored build area and checks the archive and three Liberty digests. Review the [official usage terms](https://github.com/openecos-projects/icsprout55-pdk) before use. Keep licensed libraries, views and layouts out of the public repository.
 2. [block.sh](block.sh) checks for the Yosys Brent–Kung LCU map and maps each block once against TT. ABC targets 1,800 ps with BUFX2 drive and 5 fF load. [cells.py](cells.py) excludes X0P5 and CLK-prefixed cells from ordinary logic and audits the resulting cell types. Inspect the actual mapped critical paths, since ABC can restructure the prefix network.
 3. [OpenSTA](block.tcl) analyzes the same block netlist at SS 1.08 V 125 °C, TT 1.20 V 25 °C and FF 1.32 V −40 °C at periods of 10, 4 and 2 ns. The [SDC](block.sdc) uses ideal clocks, setup/hold uncertainties 0.10/0.03 ns, input delays 0.30/0.10 ns, output delays 0.30/−0.05 ns, BUFX2_9TSVT input drivers and 5 fF load. The design fanout limit is 16. [Control nets](fanout.sh) with 8 and 24 sinks must yield zero and positive violation counts respectively. Each case requires zero reported max slew, capacitance and fanout violations. Audit the available Liberty limits and document any unconstrained electrical checks. No false paths or multicycle exceptions are declared.
-4. [timing.py](timing.py) requires all nine reports per block in the current run's `completed-blocks.txt`. The eleven required blocks include `ds_fp8_block`, `ds_host_output` and the complete `ds_residual_dma` arithmetic pipeline and produce 99 reports. Each authorized SRAM bundle adds nine. All three give 126. Missing bundles leave the corresponding timing unqualified. The parser requires setup and hold slack and both TNS reports. Warnings and unconstrained endpoints fail the run. These estimates use default switching activity. Report them separately from activity-based power.
+4. [timing.py](timing.py) requires all nine reports per block in the current run's `completed-blocks.txt`. The twelve required blocks include `ds_fp8_block`, `ds_host_output`, `ds_moe_mmio` and the complete `ds_residual_dma` arithmetic pipeline and produce 108 reports. Each authorized SRAM bundle adds nine. All three give 135. Missing bundles leave the corresponding timing unqualified. The parser requires setup and hold slack and both TNS reports. Warnings and unconstrained endpoints fail the run. These estimates use default switching activity. Report them separately from activity-based power.
+
+The standalone MoE control block covers accepted-transfer counting, pointer validity and phase checks. In the integrated design also inspect CPU address and strobe decode, command-ready to rejection, result-ready to commit, fault status, token gating and the shared-expert selection path into each DMA. Block timing alone cannot qualify those paths.
 
 ## Memory integration
 
@@ -71,7 +73,7 @@ Use physical RC estimates and OpenROAD `repair_design` and `repair_timing`. Reco
 
 ## Historical baseline
 
-The [e9ef265 timing matrix](../reports/ics55/timing.csv) covered seven stand-alone blocks. It passed 21/21 cases at 100 MHz and 3/21 at 500 MHz. Worst SS setup slack at 500 MHz was −5.4162 ns in SwiGLU. This older matrix has no 250 MHz measurements. Full-chip closure and current-revision timing remain open.
+The [e9ef265 timing matrix](https://github.com/Arcadia-1/deepseek-rtl/blob/8bd8193f26f3e21f31e2cdb7b509890cf6ed1662/full/reports/ics55/timing.csv) covered seven stand-alone blocks. It passed 21/21 cases at 100 MHz and 3/21 at 500 MHz. Worst SS setup slack at 500 MHz was −5.4162 ns in SwiGLU. This older matrix has no 250 MHz measurements. Full-chip closure and current-revision timing remain open.
 
 ## Isolated logic timing without memory views
 

@@ -66,7 +66,7 @@ module ds_soc #(
         .pcpi_wait(1'b0),
         .pcpi_ready(1'b0)
     );
-    wire mbusy, dbusy, mreq, dreq, dvalid, dfault;
+    wire mbusy, dbusy, mreq, dreq, dvalid, dfault, cmd_ready;
     // Fence the failing cycle as well as all later cycles. A posted AXI
     // command is owned by the bridge and can still drain independently.
     wire reject = dfault && !dbusy;
@@ -109,14 +109,30 @@ module ds_soc #(
         assign stack_ack = 0;
         assign stack_data = 0;
     end
-    // MMIO (including bank changes, DMA launch, token and stop) is a fence.
-    wire io = cpu_owns && stores_empty && cpu_valid && cpu_addr[31:30] == 2'b01;
+    // Check the entire request before any effect, including a destructive
+    // result read. A bad access must never wait for the selected port.
+    wire fenced = cpu_owns && stores_empty && cpu_valid;
+    wire mmio = fenced && cpu_addr[31:30] == 2'b01;
     wire [5:0] port = cpu_addr[7:2];
-    wire wr = io && (|cpu_strb);
-    wire rd = io && !(|cpu_strb);
+    wire store = |cpu_strb;
     wire free_bus = !mbusy && !dbusy;
-    wire partial_tile = HaveTile && wr && free_bus && !(&cpu_strb) &&
-                        (port[5:3] == 3'b100 || port == 40);
+    wire bad_port = cpu_instr || (|cpu_addr[29:8]) ||
+                    !ds_pkg::valid_mmio_port(port, store, Wide, HaveTile);
+    wire moe_read = port == ds_pkg::ExpertId || port == ds_pkg::MoeResult;
+    // Only a result read can retire a dense row. Waiting for free_bus
+    // instead holds the sole CPU that could consume that row.
+    wire blocked_by_dense = dbusy && port != ds_pkg::DenseResult && !moe_read;
+    wire no_producer = (port == ds_pkg::DenseResult && !dbusy) ||
+                       (moe_read && cmd_ready);
+    wire bad_order, is_shared;
+    wire bad_command = bad_order || (store && port == ds_pkg::GateTable && cmd_ready) ||
+                       (store && port == ds_pkg::HaltPort && !cmd_ready && cpu_wdata == 0);
+    wire partial = store && !(&cpu_strb);
+    wire io_fault = mmio && (bad_port || partial || blocked_by_dense || no_producer || bad_command);
+    wire weight_fault = fenced && cpu_addr[31] && (store || dbusy);
+    wire io = mmio && !io_fault;
+    wire wr = io && store;
+    wire rd = io && !store;
     ds_cpu_cache #(
         .IndexBits(CacheBits), .Line64(Line64)
     ) cache (
@@ -171,7 +187,6 @@ module ds_soc #(
     logic [17:0] dense_rows;
     logic [1:0] fmt;
     logic [15:0] hidden_width, ffn_width;
-    logic is_shared;
     logic [31:0] head_word;
     logic [7:0] host_scale;
     wire [47:0] dma_addr, dense_addr;
@@ -183,7 +198,7 @@ module ds_soc #(
     wire [31:0] dense_result;
     logic scalar_ack;
     logic [31:0] scalar_data;
-    wire scalar = cpu_owns && stores_empty && cpu_valid && cpu_addr[31] && free_bus && !scalar_ack;
+    wire scalar = fenced && cpu_addr[31] && !store && free_bus && !scalar_ack;
     assign weight_valid = active && (mreq || dreq || scalar);
     assign weight_addr  = mbusy ? dma_addr : dbusy ? dense_addr : {page, cpu_addr[30:0]};
     ds_dense #(
@@ -225,7 +240,7 @@ module ds_soc #(
         assign tile_strb = mix_busy ? mix_strb : proj_strb;
         ds_residual_dma residual (
             .clk(clk), .rst_n(rst_n), .active(active),
-            .write_reg(wr && free_bus && port>=41 && port<=46),
+            .write_reg(wr && free_bus && port>=ds_pkg::MixCoeff && port<=ds_pkg::AxpyStart),
             .full_word(&cpu_strb), .reg_id(port[2:0]), .arg(cpu_wdata),
             .busy(mix_busy), .fault(mix_fault), .dot_result(dot_result),
             .ram_valid(mix_valid),
@@ -234,8 +249,8 @@ module ds_soc #(
         );
         ds_projection_dma controller (
             .clk(clk), .rst_n(rst_n), .active(active),
-            .configure(wr && free_bus && !partial_tile && port[5:3] == 3'b100),
-            .launch(wr && free_bus && !partial_tile && port == 40),
+            .configure(wr && free_bus && port[5:3] == 3'b100),
+            .launch(wr && free_bus && port == ds_pkg::ProjectionLaunch),
             .slot(port[2:0]), .arg(cpu_wdata), .width_k(dense_width),
             .nrows(dense_rows), .fmt(fmt), .weights(base[0]), .scales(base[1]),
             .busy(proj_busy), .fault(tile_fault),
@@ -261,7 +276,7 @@ module ds_soc #(
         assign tile_strb = 0;
     end
 
-    wire msend, mready, expert_valid, output_valid, cmd_ready;
+    wire msend, mready, expert_valid, output_valid;
     wire [DenseLanes*8-1:0] mword;
     wire [ScaleBits-1:0] mscale;
     wire [ 8:0] eid;
@@ -269,6 +284,14 @@ module ds_soc #(
     wire [4:0] err;
     wire [63:0] unused_fixed;
     wire unused_done;
+    logic io_ready;
+    ds_moe_mmio protocol (
+        .clk(clk), .rst_n(rst_n), .idle(cmd_ready),
+        .port(port), .store(store), .commit(io && io_ready),
+        .hidden_blocks(cpu_wdata[7:0]), .host_gate(cpu_wdata[16]),
+        .packed_words(hidden_width[12:3]),
+        .shared_id(eid == 384), .shared(is_shared), .bad_order(bad_order)
+    );
     // An idle engine cannot consume a push or a DMA stream. Reject such
     // writes before the CPU can wait forever or a DMA can read a stale base.
     wire shape_ok = ds_pkg::valid_moe_shape(cpu_wdata[7:0], cpu_wdata[15:8]);
@@ -280,7 +303,7 @@ module ds_soc #(
         ds_wide_dma dma (
             .clk(clk),
             .rst_n(rst_n),
-            .bias_push(moe_write && port == 31 && !cmd_ready),
+            .bias_push(moe_write && port == ds_pkg::GateTable && !cmd_ready),
             .clear_bias(moe_write && port == ds_pkg::MoeStart && cmd_ready),
             .h(hidden_width),
             .f(ffn_width),
@@ -360,26 +383,25 @@ module ds_soc #(
         .done(unused_done),
         .error(err)
     );
-    logic io_ready;
     always_comb begin
         case (port)
             ds_pkg::TokenPort: io_ready = rd ? free_bus : token_ack;
-            8: io_ready = dvalid;
-            9: io_ready = free_bus && cmd_ready;
-            10: io_ready = free_bus && mready;
-            12: io_ready = expert_valid;
-            14: io_ready = output_valid;
+            ds_pkg::DenseResult: io_ready = dvalid;
+            ds_pkg::MoeStart: io_ready = free_bus && cmd_ready;
+            ds_pkg::MoePush: io_ready = free_bus && mready;
+            ds_pkg::ExpertId: io_ready = expert_valid;
+            ds_pkg::MoeResult: io_ready = output_valid;
             default: io_ready = free_bus;
         endcase
     end
     assign ack = cpu_owns && ((io && io_ready) || scalar_ack || (stack_select ? stack_ack : mem_ack));
     assign cpu_rdata=cpu_addr[31] ? scalar_data : stack_select ? stack_data : !io ? mem_data :
-        port==46 ? (HaveTile ? 32'd20480 : 32'd0) :
-        port==45 ? dot_result :
-        port==41 ? (HaveTile ? 32'd20 : 32'd0) :
-        port==40 ? (HaveTile ? 32'd4 : 32'd0) :
+        port==ds_pkg::DotCapacity ? (HaveTile ? 32'd20480 : 32'd0) :
+        port==ds_pkg::DotStart ? dot_result :
+        port==ds_pkg::MixCoeff ? (HaveTile ? 32'd20 : 32'd0) :
+        port==ds_pkg::ProjectionLaunch ? (HaveTile ? 32'd4 : 32'd0) :
         port==ds_pkg::TokenPort ? 32'd0 :
-        port==31 ? {31'd0,Wide} :
+        port==ds_pkg::GateTable ? {31'd0,Wide} :
         port==ds_pkg::DenseResult ? dense_result : port==ds_pkg::ExpertId ? {alpha,7'b0,eid} :
         port==ds_pkg::MoeResult ? {16'd0,obf} : {26'd0,dfault,err};
     always_ff @(posedge clk) begin
@@ -403,7 +425,6 @@ module ds_soc #(
             halted <= 0;
             status <= 0;
             progress <= 0;
-            is_shared <= 0;
             page <= 0;
             head_word <= 0;
             host_scale <= 0;
@@ -414,7 +435,7 @@ module ds_soc #(
         end else if (mix_fault) begin
             halted <= 1;
             status <= 32'h123;
-        end else if (tile_fault || partial_tile) begin
+        end else if (tile_fault) begin
             halted <= 1;
             status <= 32'h121;
         end else if (reject) begin
@@ -422,15 +443,20 @@ module ds_soc #(
             // Terminate even if the driver is waiting for that first row.
             halted <= 1;
             status <= 32'h120;
+        end else if (io_fault || weight_fault) begin
+            halted <= 1;
+            // Keep the descriptor-specific partial-write diagnostics.
+            if (mmio && !bad_port && partial && port >= ds_pkg::ProjectionSrc)
+                status <= (port <= ds_pkg::ProjectionLaunch) ? 32'h121 : 32'h123;
+            else status <= ds_pkg::AccessFault;
         end else if (reject_moe) begin
             halted <= 1;
             status <= 32'h101;
         end else begin
-            if (rd && port == ds_pkg::ExpertId && expert_valid) is_shared <= eid == 384;
             if (wr && ack)
                 case (port)
                     0:  page <= cpu_wdata[16:0];
-                    2: begin
+                    ds_pkg::HaltPort: begin
                         halted <= 1;
                         status <= cpu_wdata;
                     end
@@ -440,15 +466,15 @@ module ds_soc #(
                         fmt <= cpu_wdata[25:24];
                         dense_rows <= cpu_wdata[17:0];
                     end
-                    9: begin
+                    ds_pkg::MoeStart: begin
                         hidden_width <= {3'b0, cpu_wdata[7:0], 5'd0};
                         ffn_width <= {3'b0, cpu_wdata[15:8], 5'd0};
                     end
-                    28: head_word <= cpu_wdata;
-                    29: host_scale <= cpu_wdata[7:0];
+                    ds_pkg::GateHigh: head_word <= cpu_wdata;
+                    ds_pkg::GateScale: host_scale <= cpu_wdata[7:0];
                     30: bank <= cpu_wdata[6:0];
                     default:
-                    if (port >= 16 && port < 28) begin
+                    if (port >= ds_pkg::FirstBase && port <= ds_pkg::LastBase) begin
                         if (port[0]) base[port[3:1]][47:32] <= cpu_wdata[15:0];
                         else base[port[3:1]][31:0] <= cpu_wdata;
                     end
