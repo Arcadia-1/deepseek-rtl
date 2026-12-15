@@ -285,11 +285,31 @@ static float eg_in[24*EG],eg_out[5*H];
 _Static_assert(0x05400000u+V*sizeof(float)<=0x05800000u,"logits overlap prompt");
 static u32 seq[MAXLEN];
 
+#ifdef DS_RESIDUAL
+enum { MixCoeff=41, MixStreams=42, MixVector=43, MixStart=44 };
+_Static_assert(H>0 && H<=5120 && H%32==0,"residual DMA dimensions");
+static void transform(int expansion){
+    for(int i=0;i<4;i++) IO[MixCoeff]=bits(expansion ? post[i] : pre[i]);
+    if(expansion)
+        for(int k=0;k<4;k++)
+            for(int i=0;i<4;i++) IO[MixCoeff]=bits(comb[k][i]);
+    IO[MixStreams]=(u32)(uintptr_t)residual;
+    IO[MixVector]=(u32)(uintptr_t)(expansion ? y : x);
+    __asm__ volatile("" ::: "memory");
+    IO[MixStart]=H|(expansion<<16);
+    (void)IO[MixCoeff];
+    __asm__ volatile("" ::: "memory");
+}
+#endif
 static void collapse(void){
+#ifdef DS_RESIDUAL
+    transform(0);
+#else
     for(int j=0;j<H;j++){
         float z=0;for(int i=0;i<4;i++) z+=pre[i]*residual[i*H+j];
         x[j]=bf(z);
     }
+#endif
 }
 static void mix(const Tensor*t){
     // Collapse with previous pre coefficients before replacing them.
@@ -320,6 +340,9 @@ static void mix(const Tensor*t){
     }
 }
 static void expand(void){
+#ifdef DS_RESIDUAL
+    transform(1);
+#else
     for(int j=0;j<H;j++){
         float old[4];
         for(int i=0;i<4;i++) old[i]=residual[i*H+j];
@@ -329,6 +352,7 @@ static void expand(void){
             residual[i*H+j]=bf(z);
         }
     }
+#endif
 }
 static void engram(const Layer*l,int which,int pos){
     u64 hash=0;u32 offset=0;
@@ -533,6 +557,9 @@ __attribute__((section(".start"),noreturn)) void _start(void){
     for(int i=0;i<plen;i++){
         seq[i]=INFO[i+3];if(seq[i]>=V)stop(2);
     }
+#ifdef DS_RESIDUAL
+    if(IO[MixCoeff]!=20)stop(0x124);
+#endif
 #if defined(PROJECTION_PROBE)
     // Slot zero uses the original BOS embedding. Rotate the other three
     // inputs to exercise slot identity with the same pinned weight range.

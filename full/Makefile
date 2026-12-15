@@ -190,7 +190,7 @@ fp8-block-test: build/fp8-block/Vds_fp8_block
 projection-test: | build
 	iverilog -g2012 -DDS_CHECK_SRAM -s projection_test -o build/projection $(MEM) rtl/ds_dense.sv rtl/ds_fp8_block.sv rtl/ds_projection_dma.sv tests/projection_dma.sv
 	vvp build/projection
-prefill-test: fp8-block-test projection-test $(PREFILL) build/small.elf build/small-prefill.elf build/prefill.elf
+prefill-test: residual-test fp8-block-test projection-test $(PREFILL) build/small.elf build/small-prefill.elf build/prefill.elf
 	cd .. && full/$(PREFILL) --halt-test
 	$(PYTHON) tests/prefill.py
 .PHONY: projection-real prefill-window
@@ -208,3 +208,17 @@ prefill-synth: | build
 	sed -e 's/^hierarchy /chparam -set Prefill 1 ds_soc_burst; hierarchy /' -e 's@build/burst-stat.txt@build/prefill-stat.txt@' -e 's@soc_burst_generic.v@soc_prefill_generic.v@' burst.ys >build/prefill-synth.ys
 	cd .. && yosys -ql full/build/prefill-synthesis.log full/build/prefill-synth.ys >full/build/prefill-errors.log 2>&1 || { tail -24 full/build/prefill-errors.log; exit 1; }
 	cat build/prefill-stat.txt
+
+MIX_RTL = ../rtl/ds_pkg.sv rtl/ds_mix_round.sv rtl/ds_mix_mac.sv
+.PHONY: residual-test residual-real residual-profile
+build/mix-mac/Vds_mix_mac: $(MIX_RTL) tests/mix_mac.cpp | build
+	verilator -Wall --cc --exe --build -j 4 -O3 -CFLAGS "-ffp-contract=off -fno-fast-math" --top-module ds_mix_mac -Mdir build/mix-mac $(MIX_RTL) "$(CURDIR)/tests/mix_mac.cpp"
+build/residual/Vds_residual_dma: $(MIX_RTL) rtl/ds_residual_dma.sv tests/residual_dma.cpp | build
+	verilator -Wall --cc --exe --build -j 4 -O3 -CFLAGS "-ffp-contract=off -fno-fast-math" --top-module ds_residual_dma -Mdir build/residual $(MIX_RTL) rtl/ds_residual_dma.sv "$(CURDIR)/tests/residual_dma.cpp"
+residual-test: build/mix-mac/Vds_mix_mac build/residual/Vds_residual_dma
+	build/mix-mac/Vds_mix_mac
+	build/residual/Vds_residual_dma
+residual-real: $(PREFILL) build/residual.elf build/symbols.elf audit
+	$(PYTHON) tests/residual_real.py
+residual-profile: $(PREFILL) build/profile.elf build/residual-profile.elf audit
+	$(PYTHON) tests/residual_real.py --profile

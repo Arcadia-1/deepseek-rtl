@@ -16,6 +16,8 @@ static int halt_test(){
     struct Case { uint32_t instruction, status; };
     const Case cases[] = {
 #ifdef DS_PREFILL_TEST
+        {0x0a00a823,0x123}, // sw x0,176(x1)  zero-size residual transform
+        {0x0a008223,0x123}, // sb x0,164(x1)  partial coefficient
         {0x0a00a023,0x121}, // sw x0,160(x1)  projection without descriptors
         {0x0a008023,0x121}, // sb x0,160(x1)  partial doorbell
 #endif
