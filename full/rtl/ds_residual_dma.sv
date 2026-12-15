@@ -29,7 +29,7 @@ module ds_residual_dma (
         DotCheck, DotA, DotB, DotIssue, DotWait,
         ValueCheck, Descriptor, SourceCheck, ValueRead, Upper, ValueDrain,
         NormRead, NormStart, NormWait, LoadSum, WriteSum,
-        ScaleCheck, GainFetch, GainIssue, GainDrain, DotDiscard
+        ScaleCheck, GainFetch, GainIssue, GainDrain, RamDiscard, GainDiscard
     } state_t;
     state_t state;
     logic [31:0] coeff[0:19];
@@ -76,7 +76,7 @@ module ds_residual_dma (
                      gain_addr[47:40]==0 || |gain_addr[47:46] || gain_addr[0] ||
                      gain_end>41'h10000000000;
     wire gain_pass = state==GainFetch || state==GainIssue || state==GainDrain;
-    assign gain_valid = active && state==GainFetch;
+    assign gain_valid = active && (state==GainFetch || state==GainDiscard);
     logic [31:0] denominator;
     wire norm_valid, norm_fault;
     wire [15:0] normalized;
@@ -129,7 +129,7 @@ module ds_residual_dma (
     assign busy = state!=Idle;
     assign fault = state==Failed;
     assign ram_valid = active && (state==Fetch || state==Store || state==DotA || state==DotB ||
-                                  state==DotDiscard || state==Descriptor ||
+                                  state==RamDiscard || state==Descriptor ||
                                   state==ValueRead || state==WriteSum);
     assign ram_addr = {3'd0,state==Descriptor ? descriptor_addr : cursor};
     assign ram_strb = (state==Store || state==WriteSum) ? 4'hf : 4'h0;
@@ -368,7 +368,8 @@ module ds_residual_dma (
                     dot_result <= result;
                     state <= Idle;
                 end
-                DotDiscard: if (ram_ready) state <= Failed;
+                RamDiscard: if (ram_ready) state <= Failed;
+                GainDiscard: if (gain_ready) state <= Failed;
                 Check: begin
                     if (malformed) state <= Failed;
                     else begin
@@ -430,12 +431,16 @@ module ds_residual_dma (
                 end
                 default: state <= Failed;
             endcase
-            if (retire_value && result_fault) state <= Failed;
-            // Overflow can arrive during the following operand read.
-            // Keep an outstanding offer stable, then discard its data.
-            // The bridge retains priority for a response error.
-            if (ordered && arithmetic_fault)
-                state <= ((state==DotA || state==DotB) && !ram_ready) ? DotDiscard : Failed;
+            // An older result can fail during a later RAM or logical gain
+            // read. Preserve that offer through ACK (including both halves
+            // of a split gain) so a bridge error wins before the first halt.
+            // A simultaneous ACK has already closed the request.
+            if ((ordered && arithmetic_fault) || (retire_value && result_fault)) begin
+                if ((state==DotA || state==DotB || state==ValueRead) && !ram_ready)
+                    state <= RamDiscard;
+                else if (state==GainFetch && !gain_ready) state <= GainDiscard;
+                else state <= Failed;
+            end
         end
     end
 endmodule

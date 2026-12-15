@@ -134,6 +134,14 @@ Use disjoint word-aligned buffers wholly within [0x10000, 0x03E00000). Each elem
 
 For each column, collapse starts from positive zero and adds the four weighted residuals in stream order. Expansion seeds four accumulators with the corresponding post coefficient times the sublayer output. Each old residual then contributes to all four outputs before the first in-place write. The [pipeline](rtl/ds_mix_mac.sv) uses a 24 × 8 significand multiply, separate binary32 rounding of product and sum, gradual underflow, and ties to even. Round each final sum to BF16 once. Nonfinite data, nonzero padding, arithmetic overflow, malformed commands and out-of-range spans stop the core with 0x123. Restore working RAM before retrying because earlier columns can already have committed.
 
+## Overlapping arithmetic and read faults
+
+Ordered dots, attention value sums and both RMS passes can retire an older result while a later read is pending. On arithmetic failure the controller retains ownership of that read and discards its data. A simultaneous acknowledgment completes it once. During a stall the controller holds the original address and request type, keeps the CPU fenced and suppresses writeback. The first halt reports 0x123 after a successful read, 0x301 for a rejected gain mapping or 0x303 for an AXI read error.
+
+For a split gain the pending operation is one logical eight-byte read. An OKAY response to its low part still requires the high part. An error on the low part terminates it immediately. No new logical read starts. If a response never arrives, use the coordinated system reset described above. Soft clear follows the final halt.
+
+On the shared host, `make -C full stack-build` exercises the [controller](tests/residual_dma.cpp) with simultaneous acknowledgment, delayed acknowledgment and reset. Both [SoC halt suites](tests/halt.hpp) delay a dot operand, second-slot value, RMS input or either part of the next gain for 32 clocks. Each case repeats with OKAY and DECERR and checks response ordering, traffic counts, 256 quiet clocks and soft restart.
+
 ## Attention value sum
 
 Tiled firmware launches one weighted vector reduction per head. The CPU constructs an eight-byte aligned list of 1 to 640 entries in linker-allocated RAM. Each entry contains a little-endian 32-bit source address followed by a nonnegative BF16 weight at most one, padded with 16 zero low bits. The weight is the rounded exponential before normalization. The sink contributes only to the CPU denominator.
@@ -162,7 +170,7 @@ The controller uses one aligned 64-bit RAM read per touched line per operand. Id
 
 The [MAC](rtl/ds_mix_mac.sv) reuses its final addend register for the running sum. The descriptor check seeds +0 with the pipeline empty. Ordered mode holds the register through read stalls. For a multiply launched at edge 0 the adder samples its operands at edge 4 and the feedback register captures the rounded sum at edge 10. The controller can fetch the next pair immediately and launch its multiply at edge 7 or later. Its addition sees the preceding sum at edge 11 or later. Independent vector operations still accept one term per cycle. Only the last valid result after the final issue can release the CPU.
 
-A bad command, operand or arithmetic overflow raises 0x123. One following pair may already be in flight when overflow retires. The controller holds any outstanding work read until it completes and discards its payload. An AXI response error on that read takes precedence and raises 0x303 through the bridge. No further operand read or result publication follows the fault. Soft clear flushes both the pending operations and the output register.
+A bad command, operand or arithmetic overflow raises 0x123. One following pair may already be in flight when overflow retires. The [read fault rules](#overlapping-arithmetic-and-read-faults) apply. No further operand read or result publication follows the fault. Soft clear flushes both the pending operations and the output register.
 
 The firmware uses this command for the sum in RMS normalization, attention query-key products and sparse index scores. The inverse square root, rotary embeddings, exponentials and softmax denominator still execute in firmware. Tiled firmware uses the value command for attention reduction and normalization. Serial firmware remains an independent software control.
 
