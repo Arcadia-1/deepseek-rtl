@@ -97,15 +97,30 @@ module ds_axi_stream #(
     // Only a stop during an active command can turn a response into a
     // drain. A stop in Idle must never suppress checks on the next command.
     logic past_active = 0;
+    // The head pair is outside the SRAM ring. The distance is modulo
+    // 32 and never exceeds 30, even on a simultaneous pop and refill.
+    wire [4:0] stored_words = fill > 2 ? 5'(fill - 6'd2) : 5'd0;
     always @(posedge clk) begin
         past_active <= rst_n;
         if (rst_n) begin
             assert(int'(pending) + int'(arvalid) <= Outstanding);
             assert(fill <= 32);
+            assert(tail == 5'(head + stored_words));
+            assert(!fetched_valid || fill >= 2);
             assert(!(refill && spill && head == tail));
-            if (past_active && $past((state==Stream || state==Drain) && failed_rx))
-                assert(fault);
-            if (past_active && $past(state==Stream && bad_command)) assert(fault);
+            assert(!rready || pending != 0);
+            if (past_active) begin
+                // Stop, abort and premature clear preserve all outstanding
+                // requests. Only an accepted RLAST retires a read.
+                assert(int'(pending) == int'($past(pending)) +
+                       {31'd0,$past(accepted)} - {31'd0,$past(retire)});
+                if ($past(failed_rx || (state==Stream && bad_command)))
+                    assert(fault);
+                if ($past(abort_stream && state!=Idle && !(clear && idle)))
+                    assert(fault);
+                if ($past(state==Stream && stop_issue && !abort_stream &&
+                          !failed_rx && !bad_command)) assert(state==Drain);
+            end
         end
     end
 `endif
