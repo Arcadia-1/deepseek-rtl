@@ -41,6 +41,7 @@ def fences(work, bus):
     row = (store(0, 1, 16*4), store(6, 1, 17*4), store(0, 1, 11*4))
     code += row*384 if bus == 'axi' else (store(0, 1, 31*4),)*384 + row
     # Expose both the retry word and sticky status on the progress pins.
+    # Leave status 16 in x3 and load the independent software stop code 42 into x7.
     code += (load_word(3, 1, 12*4), store(3, 1, 12),
              load_word(3, 1, 15*4), store(3, 1, 12), 0x02a00393)
     cases = {
@@ -49,7 +50,7 @@ def fences(work, bus):
         'duplicate-id': (load_word(3, 1, 12*4), FAULT),
         'result': (load_word(3, 1, 14*4), FAULT),
         'expert-start': (store(0, 1, 13*4), 0x101),
-        'software-error': (store(3, 1, 8), 42),
+        'software-error': (store(7, 1, 8), 42),
     }
     for name, arg in [('native', 0x101), ('wrong-h', 0x10102), ('wrong-f', 0x10201)]:
         load = ((arg & 0xfffff000) | 0x2b7, ((arg & 4095) << 20) | 0x28293)
