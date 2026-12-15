@@ -7,7 +7,8 @@ import numpy as np
 
 REV = "1589ebaad349c28fa53ee02584ff0b48c1728522"
 URL = f"https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/resolve/{REV}/model-00003-of-00048.safetensors"
-CACHE = Path("build") / REV
+BUILD = Path(__file__).resolve().parents[1] / 'build'
+CACHE = BUILD / REV
 
 def fetch(begin, size):
     # A server ignoring Range must not trigger a multi-GB download.
@@ -88,4 +89,4 @@ if __name__=='__main__':
     print("selected",ids,alphas,flush=True)
     for i in ids:
         print(i,[(w.shape,int(t.min()),int(t.max())) for w,t in layer.expert(i)],flush=True)
-    Path("build/checkpoint-sha256.json").write_text(json.dumps(layer.hashes,indent=2,sort_keys=True)+'\n')
+    (BUILD/'checkpoint-sha256.json').write_text(json.dumps(layer.hashes,indent=2,sort_keys=True)+'\n')

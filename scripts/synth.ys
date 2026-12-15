@@ -1,2 +1,0 @@
-# The standalone synthesis and replay entry points share the same netlist.
-script scripts/generic.ys

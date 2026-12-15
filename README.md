@@ -20,7 +20,7 @@ The 667-bit burst interface connects to on-chip interconnect and memory controll
 
 The [shared-host report](https://github.com/Arcadia-1/deepseek-rtl/issues/22#issuecomment-7717513243) covers 8bd8193 and the power-on reset and synthesis fixes in ddda51c. On ddda51c the full-width burst MoE probe completed in 7,071,137 cycles with 81.656% useful weight utilization. Full-width BOS block 0 took 255,128,382 cycles and 2,848,362 Lite writes with 0.046892% residual relative L2 error. The diagnostic run attributed 37.75% of its cycles to residual expansion. This branch still needs its own measurements. Full generation with approximately 510 GB of weights remains untested.
 
-The current changes affect halt handling, SRAM organization, activation rounding, gate ranking, AXI reads, expert DMA, dense lanes and KV storage. **Regression and timing results for this revision are pending.** The checked-in [reports](full/reports/README.md), [prebuilt files](full/prebuilt/) and standalone MoE results are historical. Build from source for the current design. Track [full-model validation](https://github.com/Arcadia-1/deepseek-rtl/issues/12) and [ASIC integration](https://github.com/Arcadia-1/deepseek-rtl/issues/13) separately.
+The current changes affect halt handling, SRAM organization, activation rounding, gate ranking, AXI reads, expert DMA, dense lanes and KV storage. **Regression and timing results for this revision are pending.** The [archived reports](https://github.com/Arcadia-1/deepseek-rtl/tree/8bd8193f26f3e21f31e2cdb7b509890cf6ed1662/full/reports) and [standalone MoE results](https://github.com/Arcadia-1/deepseek-rtl/tree/8bd8193f26f3e21f31e2cdb7b509890cf6ed1662/reports) are historical. Build from source for the current design. Track [full-model validation](https://github.com/Arcadia-1/deepseek-rtl/issues/12) and [ASIC integration](https://github.com/Arcadia-1/deepseek-rtl/issues/13) separately.
 
 ## Shared-host workflow
 
@@ -38,7 +38,8 @@ make -C full ics55-logic
 ```
 
 - `verify` runs lint, structural and formal checks, native tests, both halt regressions, burst and DMA tests, reduced-width inference and standalone MoE regressions including generic gate-level replay.
-- `verify-real` downloads metadata and selected checkpoint ranges and runs the compact and burst comparisons. Both compare all 5,120 MoE outputs with the fresh standalone replay and the historical reference. The burst test reports useful bandwidth and cycle targets separately. The [burst schedule](full/hardware.md#arithmetic-and-schedule) has a theoretical compute floor of 4,915,200 clocks per native MoE layer. This excludes data delivery, scale fills and control overhead.
+- `verify-real` downloads metadata and selected checkpoint ranges and runs the compact and burst comparisons. Both compare all 5,120 MoE outputs with a freshly generated standalone replay checked against the independent bit model. The [tensor hashes](tests/fixtures/checkpoint-sha256.json) are mandatory. The burst test reports useful bandwidth and cycle targets separately. The [burst schedule](full/hardware.md#arithmetic-and-schedule) has a theoretical compute floor of 4,915,200 clocks per native MoE layer. This excludes data delivery, scale fills and control overhead.
+- [Bandwidth and batching](docs/throughput.md) covers single-stream decode, prompt processing, and proposed channel scaling. The [token tile](rtl/ds_token_tile.sv) shares weights across activation rows.
 - `make -C full prefill-structural prefill-test prefill-synth` checks the optional four-position design against the serial schedule on reduced 40-layer fixtures and produces a separate generic netlist.
 - `make -C full projection-real` compares 5,120 BF16 results from four full-width Q-A projections using the pinned BOS embedding, three cyclic variants and official layer 0 weights. It checks traffic and cycle counts within the projection only.
 - `make -C full residual-test residual-real residual-profile` checks the new arithmetic and compares CPU and DMA residual transforms on the same hardware using official BOS block 0 ranges. The two firmware images use the serial schedule to isolate this change.
@@ -59,7 +60,7 @@ make build/burst/Vds_soc_burst
 (cd .. && DS_PROFILE=1 full/build/burst/Vds_soc_burst /data/ds1214/image)
 ```
 
-Run the executable from the repository root to resolve ROM paths. For a direct command from inside `full`, use the wrapper below, which builds the executable, creates a temporary image and sets its working directory.
+Simulation builds bind the ROM source root at compile time. Rebuild after moving the checkout. For a direct command from inside `full`, use the wrapper below, which builds the executable, creates a temporary image and sets its working directory.
 
 ```sh
 DS_PROFILE=1 build/venv/bin/python deploy/run.py burst --root /data/ds1214 --prompt 'Explain sparse attention.' --new 2
