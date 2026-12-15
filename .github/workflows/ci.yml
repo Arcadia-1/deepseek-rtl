@@ -2,11 +2,9 @@ name: CI
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
+    types: [opened, synchronize, reopened]
   push:
     branches: [main]
-  schedule:
-    - cron: '0 3 * * *'
   workflow_dispatch:
 
 concurrency:
@@ -16,23 +14,36 @@ concurrency:
 permissions:
   contents: read
 
-env:
-  OSS_CAD_VERSION: '2026-12-14'
-  VERIBLE_VERSION: 'v0.0-4318-g18044dc8'
-
+# All EDA work, including RTL lint and reduced simulations, goes to simhost.
 jobs:
   repo-and-firmware:
     name: Integrity, Python, C11 & RV32 Firmware
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
+    outputs:
+      checkout: ${{ steps.source.outputs.sha }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
-      - name: Verify SHA256SUMS and file coverage
+      - name: Identify the checkout
+        id: source
         run: |
-          if [ -f SHA256SUMS ]; then
-            sha256sum -c SHA256SUMS >/dev/null
-            diff -u <(git ls-files | grep -v '^SHA256SUMS$' | LC_ALL=C sort) <(awk '{print $2}' SHA256SUMS | LC_ALL=C sort)
+          sha=$(git rev-parse HEAD)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          test "$sha" = "$GITHUB_SHA"
+
+      - name: Verify the tracked manifest and file coverage
+        run: |
+          if git ls-files --error-unmatch SHA256SUMS >/dev/null 2>&1; then
+            sha256sum --strict -c SHA256SUMS >/dev/null
+            git ls-files | grep -vx SHA256SUMS | LC_ALL=C sort > "$RUNNER_TEMP/tracked"
+            cut -c67- SHA256SUMS | LC_ALL=C sort > "$RUNNER_TEMP/listed"
+            diff -u "$RUNNER_TEMP/tracked" "$RUNNER_TEMP/listed"
           fi
 
       - uses: actions/setup-python@v5
@@ -41,218 +52,109 @@ jobs:
 
       - uses: astral-sh/setup-uv@v5
         with:
-          enable-cache: true
+          enable-cache: false
 
-      - name: Setup full Python environment
+      - name: Set up the host environment
         run: make -C full env
 
-      - name: Verify committed ROM tables match scripts/make_rom.py
-        run: |
-          full/build/venv/bin/python scripts/make_rom.py
-          git diff --exit-code rtl/silu.hex rtl/gate.hex
-
-      - name: Zero-checkpoint Python unit and CLI checks
+      - name: Check generated coefficients and offline Python tools
         run: |
           PY="$PWD/full/build/venv/bin/python"
+          "$PY" scripts/make_rom.py
+          git diff --exit-code -- rtl/silu.hex rtl/gate.hex
           "$PY" full/deploy/physical.py --check
           "$PY" full/tests/physical_test.py
-          "$PY" full/tests/quality_test.py
+          make -C full quality-test
           "$PY" full/deploy/traffic.py --mhz 250
-          "$PY" full/deploy/run.py doctor --root /tmp/ds-doctor
+          "$PY" full/deploy/run.py doctor --root "$RUNNER_TEMP/ds-doctor"
 
-      - name: Native C11 firmware kernel tests (+ ASan/UBSan)
+      - name: Exercise sanitizer failure paths and native firmware kernels
         run: |
+          sh tests/sanitizers.sh
           make -C full index-test packed-test
-          cc -O1 -g -std=c11 -fno-builtin -ffp-contract=off -fsanitize=address,undefined full/tests/index.c -o /tmp/index-asan && /tmp/index-asan
-          cc -O1 -g -std=c11 -fno-builtin -ffp-contract=off -fsanitize=address,undefined full/tests/packed.c -o /tmp/packed-asan && /tmp/packed-asan
-          cc -O1 -g -std=c11 -fno-builtin -ffp-contract=off -DREDUCED -fsanitize=address,undefined full/tests/packed.c -o /tmp/packed-small-asan && /tmp/packed-small-asan
+          sh scripts/sanitizers.sh
 
-      - name: Cross-compile all RV32IMC firmware variants
+      - name: Cross-compile RV32IMC firmware and RV32IM control
         run: |
-          make -C full build/release.elf build/small.elf build/probe.elf build/moe-probe.elf build/symbols.elf build/profile.elf build/prefill.elf build/residual.elf build/im-control.elf
+          make -C full build/{release,small,probe,moe-probe,symbols,profile}.elf \
+            build/{prefill,residual,im-control,small-prefill,window,window-prefill}.elf
 
-  rtl-lint-and-units:
-    name: RTL Lint, Style & Unit Simulations
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: YosysHQ/setup-oss-cad-suite@v4
-        with:
-          version: ${{ env.OSS_CAD_VERSION }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Install pinned Verible static binary
+      - name: Record the result for every run, including fork PRs
+        if: always()
+        env:
+          CHECKOUT: ${{ steps.source.outputs.sha }}
+          PROPOSAL: ${{ github.event.pull_request.head.sha }}
+          RESULT: ${{ job.status }}
         run: |
-          mkdir -p "$HOME/.local/verible"
-          curl -fsSL "https://github.com/chipsalliance/verible/releases/download/${VERIBLE_VERSION}/verible-${VERIBLE_VERSION}-linux-static-x86_64.tar.gz" \
-            | tar -xz --strip-components=1 -C "$HOME/.local/verible"
-          echo "$HOME/.local/verible/bin" >> "$GITHUB_PATH"
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
-      - uses: astral-sh/setup-uv@v5
-        with:
-          enable-cache: true
-
-      - name: Setup Python env and verify EDA tool versions
-        run: |
-          make -C full env
-          make -C full toolchain
-
-      - name: Upload EDA version record
-        uses: actions/upload-artifact@v4
-        with:
-          name: eda-versions
-          path: full/build/eda-versions.txt
-
-      - name: Root MoE lint, Icarus smoke and Verilator regression
-        run: make JOBS=4 PYTHON="$PWD/full/build/venv/bin/python" lint smoke regression
-
-      - name: Full SoC lint, Verible style and unit tests
-        run: |
-          make -C full lint style cache-test store-test bridge-test burst-test tile-test dma-test dense-test dense-wide-test fp8-block-test projection-test residual-test stack-test halt-test
-
-  formal-and-structural:
-    name: Formal SAT Proofs & Structural Invariants
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: YosysHQ/setup-oss-cad-suite@v4
-        with:
-          version: ${{ env.OSS_CAD_VERSION }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
-      - name: Root MoE SAT proofs
-        run: |
-          make prove
-
-      - name: Full SoC AXI, cache, stream and stack SAT proofs
-        run: |
-          make -C full bridge-proof cache-proof burst-proof stack-proof
-
-      - name: Structural checks and memory inventory match
-        run: |
-          make -C full PYTHON="$(which python3)" structural prefill-structural stack-structural
-          diff -u full/flow/memories.csv full/build/memories.csv
-
-  generic-synth:
-    name: Generic Synthesis & Post-Synth Smoke
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: YosysHQ/setup-oss-cad-suite@v4
-        with:
-          version: ${{ env.OSS_CAD_VERSION }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Standalone MoE generic netlist and post-synth smoke
-        run: make post
-
-      - name: Full SoC generic synthesis (ds_soc, ds_soc_axi, ds_soc_burst)
-        run: make -C full synth axi-synth burst-synth
-
-  reduced-soc-smoke:
-    name: Reduced 40-Layer SoC Smoke & Ablation
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    if: >
-      github.event_name == 'push' ||
-      github.event_name == 'schedule' ||
-      github.event_name == 'workflow_dispatch' ||
-      contains(github.event.pull_request.labels.*.name, 'run-full-smoke')
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: YosysHQ/setup-oss-cad-suite@v4
-        with:
-          version: ${{ env.OSS_CAD_VERSION }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
-      - uses: astral-sh/setup-uv@v5
-        with:
-          enable-cache: true
-
-      - name: Run reduced 40-layer fixture and MoE ablation
-        run: |
-          make -C full env
-          make -C full smoke ablation
+          {
+            echo "### Repository and firmware checks — $RESULT"
+            echo
+            echo "Checkout: \`${CHECKOUT:-unavailable}\`"
+            if [[ -n "$PROPOSAL" ]]; then
+              echo
+              echo "Proposed head: \`$PROPOSAL\`"
+            fi
+            echo
+            echo "Shared-host work orders cover RTL (#22), full weights (#12) and ICsprout55 v2 (#13)."
+          } >> "$GITHUB_STEP_SUMMARY"
 
   pr-summary:
-    name: Sticky PR Report
+    name: Update the software report
+    needs: repo-and-firmware
+    if: >-
+      always() && !cancelled() && github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]' &&
+      github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
-    if: always() && github.event_name == 'pull_request'
-    needs: [repo-and-firmware, rtl-lint-and-units, formal-and-structural, generic-synth, reduced-soc-smoke]
+    timeout-minutes: 3
     permissions:
       pull-requests: write
     steps:
-      - name: Download EDA version record
-        continue-on-error: true
-        uses: actions/download-artifact@v4
-        with:
-          name: eda-versions
-          path: /tmp/eda-versions
-
-      - name: Create or update sticky PR summary comment
-        uses: actions/github-script@v7
+      # No checkout, artifacts, or evaluation of PR code with write permissions.
+      - uses: actions/github-script@v7
+        env:
+          RESULT: ${{ needs.repo-and-firmware.result }}
+          CHECKOUT: ${{ needs.repo-and-firmware.outputs.checkout }}
         with:
           script: |
-            const fs = require('fs');
+            const pr = context.payload.pull_request;
             const marker = '<!-- ds-rtl-ci-summary -->';
-            const results = {
-              'Integrity, Python, C11 & RV32 Firmware': '${{ needs.repo-and-firmware.result }}',
-              'RTL Lint, Style & Unit Simulations': '${{ needs.rtl-lint-and-units.result }}',
-              'Formal SAT Proofs & Structural Invariants': '${{ needs.formal-and-structural.result }}',
-              'Generic Synthesis & Post-Synth Smoke': '${{ needs.generic-synth.result }}',
-              'Reduced 40-Layer SoC Smoke & Ablation': '${{ needs.reduced-soc-smoke.result }}',
-            };
-            const icon = r => ({ success: '✅', failure: '❌', skipped: '⏭️', cancelled: '⚪' }[r] || '❓');
-            const rows = Object.entries(results).map(([k, v]) => `| ${k} | ${icon(v)} \`${v}\` |`).join('\n');
-            let versions = '';
-            try {
-              const raw = fs.readFileSync('/tmp/eda-versions/eda-versions.txt', 'utf8');
-              const lines = raw.split('\n').filter(l => /^(Yosys|Verilator|Icarus|v0\.0-)/.test(l));
-              if (lines.length) {
-                versions = `\n<details><summary>CI EDA Toolchain Versions</summary>\n\n\`\`\`\n${lines.join('\n')}\n\`\`\`\n</details>\n`;
-              }
-            } catch {}
+            const checkout = process.env.CHECKOUT === context.sha ? context.sha : 'unavailable';
+            const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
             const body = [
               marker,
-              `### DeepSeek-RTL CI Summary (\`${context.payload.pull_request.head.sha.slice(0, 7)}\`)`,
+              '### Repository and firmware checks',
               '',
-              '| Check | Status |',
-              '|---|---|',
-              rows,
-              versions,
-              '> Checkpoint replays (`make -C full verify-real`), PyTorch converter tests (`tp-test`), and ICsprout55 PDK/OpenSTA timing (`make -C full ics55`) require a `simhost` work order per `AGENTS.md`. Add the `run-full-smoke` label to run the reduced 40-layer simulation on this PR.',
+              `[Workflow run](${run}) — **${process.env.RESULT}**`,
+              '',
+              `Checkout (PR merge): \`${checkout}\``,
+              '',
+              `Proposed head: \`${pr.head.sha}\``,
+              '',
+              'Shared-host work orders cover RTL (#22), full weights (#12) and ICsprout55 v2 (#13).',
             ].join('\n');
-            const { data: comments } = await github.rest.issues.listComments({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: context.issue.number,
-            });
-            const existing = comments.find(c => c.body && c.body.includes(marker));
-            if (existing) {
-              await github.rest.issues.updateComment({
-                owner: context.repo.owner, repo: context.repo.repo, comment_id: existing.id, body,
+            try {
+              const issue = { ...context.repo, issue_number: pr.number };
+              const comments = await github.paginate(github.rest.issues.listComments,
+                { ...issue, per_page: 100 });
+              const existing = comments.find(c =>
+                c.user?.login === 'github-actions[bot]' && c.user.type === 'Bot' &&
+                c.body?.split('\n', 1)[0] === marker);
+              const { data: live } = await github.rest.pulls.get({
+                ...context.repo, pull_number: pr.number,
               });
-            } else {
-              await github.rest.issues.createComment({
-                owner: context.repo.owner, repo: context.repo.repo, issue_number: context.issue.number, body,
-              });
+              if (live.state !== 'open' || live.head.sha !== pr.head.sha ||
+                  live.base.sha !== pr.base.sha) return;
+              if (existing) {
+                if (existing.body === body) return;
+                await github.rest.issues.updateComment({
+                  ...context.repo, comment_id: existing.id, body,
+                });
+              } else {
+                await github.rest.issues.createComment({ ...issue, body });
+              }
+            } catch (error) {
+              if (error.status !== 403) throw error;
+              core.warning('PR comments are read-only. See the workflow summary.');
             }

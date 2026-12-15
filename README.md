@@ -18,13 +18,15 @@ The 667-bit burst interface connects to on-chip interconnect and memory controll
 
 ## Evidence and limits
 
-The [shared-host report](https://github.com/Arcadia-1/deepseek-rtl/issues/22#issuecomment-7717513243) covers 8bd8193 and the power-on reset and synthesis fixes in ddda51c. On ddda51c the full-width burst MoE probe completed in 7,071,137 cycles with 81.656% useful weight utilization. Full-width BOS block 0 took 255,128,382 cycles and 2,848,362 Lite writes with 0.046892% residual relative L2 error. The diagnostic run attributed 37.75% of its cycles to residual expansion. This branch still needs its own measurements. Full generation with approximately 510 GB of weights remains untested.
+The [shared-host comparison at a211b7f](https://github.com/Arcadia-1/deepseek-rtl/issues/22#issuecomment-7728424842) used official weight ranges for the first decoder block on the beginning-of-sequence token. With tiled firmware and hardware dot products, moving the CPU stack on chip cut AXI4-Lite writes from 583,487 to 244,438. Cycles fell only 0.65%, from 52,658,218 to 52,316,332. The 30 million cycle goal remains open. Attention heads consumed 54.87% of the instrumented private-stack run.
 
-The current changes affect halt handling, SRAM organization, activation rounding, gate ranking, AXI reads, expert DMA, dense lanes and KV storage. **Regression and timing results for this revision are pending.** The checked-in [reports](full/reports/README.md), [prebuilt files](full/prebuilt/) and standalone MoE results are historical. Build from source for the current design. Track [full-model validation](https://github.com/Arcadia-1/deepseek-rtl/issues/12) and [ASIC integration](https://github.com/Arcadia-1/deepseek-rtl/issues/13) separately.
+At the same revision, serial and tiled schedules agreed on both predictions across 40 layers in two reduced-width fixtures. Generation with the full checkpoint and physical signoff remain open. Use the exact commit and configuration when comparing results. Build from source for the current design.
 
 ## Shared-host workflow
 
-Offline zero-checkpoint checks (integrity, Python/C11/RV32IMC firmware builds, lint, style, unit simulations, SAT proofs, structural checks, and generic synthesis) also run automatically via [GitHub Actions](.github/workflows/ci.yml).
+[GitHub Actions](.github/workflows/ci.yml) checks source integrity, ROM coefficients, offline Python tools, native C11 kernels and firmware builds. The run summary identifies the checkout and the proposed PR head separately. Forks use the read-only summary. On writable same-repository PRs the bot also updates its own comment. The sanitizer gate exercises compiler failure, nonzero exit and signed overflow before running the real kernels.
+
+Follow [AGENTS.md](AGENTS.md) for every EDA run, including lint, simulation, formal checks and synthesis. Use a pinned `simhost` work order for [RTL regressions](https://github.com/Arcadia-1/deepseek-rtl/issues/22), [full-model validation](https://github.com/Arcadia-1/deepseek-rtl/issues/12) or [ASIC integration](https://github.com/Arcadia-1/deepseek-rtl/issues/13). A green software check provides no RTL or timing evidence.
 
 Run these jobs on a provisioned Linux worker from the repository root. Use a fresh checkout for each job. The project needs GNU Make, C/C++, uv, curl, Verilator ≥ 5.054, Icarus Verilog ≥ 13, Verible and Yosys ≥ 0.71 with ABC. Timing also needs Docker and the ICsprout55 libraries. Keep the jobs serial within a checkout because some targets share images.
 
