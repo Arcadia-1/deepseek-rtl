@@ -37,6 +37,31 @@ Progress is (position << 8) | layer with zero-based layers. A bus fault preserve
 | 0x40000000 | MMIO base, register numbers multiplied by four |
 | 0x80000000–0xFFFFFFFF | Scalar weights with high 17 bits selected by register 0 |
 
+### CPU access checks
+
+Only the first 256 bytes at 0x40000000 decode as control space. The rest of the MMIO quadrant has no aliases. Every MMIO store requires all four byte strobes. PicoRV32 presents a word address for a load, so a subword load from a result register still consumes the whole result. Use word loads for results.
+
+| Register numbers | Read | Write |
+|---|---|---|
+| 0, 2–7, 9–11, 13, 16–30 | Forbidden | Control or data |
+| 1 | Zero | Token |
+| 8, 12, 14 | Blocking result from an active engine | Forbidden |
+| 15 | Engine status | Forbidden |
+| 31 | Gate-table support | Bias during an active wide MoE command |
+| 32–39, 42–44 | Forbidden | Prefill only |
+| 40, 41 | Capacity or zero | Prefill only |
+| 45 | Ordered dot result on prefill only | Prefill only |
+| 46 | Dot capacity or zero | Forbidden |
+| 47–63 | Forbidden | Forbidden |
+
+Status **0x126** halts the CPU on a reserved or mirrored address, forbidden direction, instruction fetch from MMIO, partial MMIO store, scalar weight store, idle result read, idle bias write or second start of an active MoE command. Partial writes to implemented prefill ports keep their specific codes 0x121 (32–40) and 0x123 (41–45). An invalid access cannot publish a token, consume a result, change configuration or launch a transfer. Older posted RAM stores drain before the access. An earlier command may already have issued external traffic. Follow the normal fault recovery procedure above.
+
+While a dense result is outstanding, only reads of register 8 and independently produced MoE results at 12 and 14 can proceed in control space. Waiting for the weight bus to become free would block the only CPU capable of retiring the dense row. Other MMIO and scalar weight accesses at this point halt with 0x126. Ordinary RAM accesses remain legal. Firmware still owns sequencing within an active MoE command. These checks do not detect every out-of-order transfer or missing external response.
+
+On the shared host, `make -C full mmio-test` exercises the compact and burst interfaces through CPU programs. It checks all forbidden directions, partial stores, address aliases, idle reads, capability probes, reset and an outstanding dense row under AXI stalls. `prefill-build` and `stack-build` repeat the halt suite with the optional ports enabled.
+
+### Register protocol
+
 Registers 1–3 write token, halt code and progress. Registers 4–8 push dense activations, start, set K, set rows/format and read the blocking FP32 result. Registers 9–15 issue MoE commands, push activation, start a gate row, read expert ID/alpha, start three-matrix DMA, read BF16 and read errors. Registers 16–27 specify six 48-bit base addresses as low 32 and high 16 bits. Registers 28 and 29 hold the alternate gate high word and scale. Register 30 selects the KV aperture bank. Read bit 0 of register 31 for gate-table support. After register 9 and all X pushes, write 384 signed Q16 biases to register 31 in expert ID order, set weight base zero to the matrix start and write register 11 once. The full table arms one contiguous 384-row span. Register 9 clears any previous table. Without a table, register 11 supplies the bias for a single row.
 
 Register 9 encodes H/32 in bits 7–0, F/32 in bits 15–8 and host gate bypass in bit 16. Use 1–160 hidden blocks and 1–72 FFN blocks. Invalid dimensions or writing 10, 11 or 13 while the MoE engine is idle halt the SoC with 0x101. The standalone engine still reports a rejected command through done and error bit 0. Firmware must order pushes, gate rows and expert dispatches correctly within a valid command.

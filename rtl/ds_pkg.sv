@@ -8,9 +8,33 @@ package ds_pkg;
     localparam integer WeightBits = 64;
     localparam logic [5:0] TokenPort = 1, DensePush = 4, DenseStart = 5,
         DenseResult = 8, MoeStart = 9, MoePush = 10, GateStart = 11,
-        ExpertId = 12, ExpertStart = 13, MoeResult = 14;
+        ExpertId = 12, ExpertStart = 13, MoeResult = 14, EngineStatus = 15,
+        GateTable = 31, ProjectionSrc = 32, ProjectionLaunch = 40,
+        MixCoeff = 41, DotStart = 45, DotCapacity = 46;
+    localparam logic [31:0] AccessFault = 32'h126;
 
     /* verilator lint_on UNUSEDPARAM */
+    // Static direction and feature checks. Capacity reads remain legal
+    // without the corresponding engine so firmware can probe at boot.
+    function automatic logic valid_mmio_port(input logic [5:0] port,
+                                              input logic store, wide, tile);
+        if (store) begin
+            valid_mmio_port = port < DenseResult ||
+                              (port >= MoeStart && port <= GateStart) ||
+                              port == ExpertStart ||
+                              (port > EngineStatus && port < GateTable) ||
+                              (wide && port == GateTable) ||
+                              (tile && port >= ProjectionSrc && port <= DotStart);
+        end else begin
+            case (port)
+                TokenPort, DenseResult, ExpertId, MoeResult, EngineStatus,
+                GateTable, ProjectionLaunch, MixCoeff, DotCapacity: valid_mmio_port = 1;
+                DotStart: valid_mmio_port = tile;
+                default: valid_mmio_port = 0;
+            endcase
+        end
+    endfunction
+
     function automatic logic valid_moe_shape(input logic [7:0] hidden_blocks,
                                               input logic [7:0] ffn_blocks);
         valid_moe_shape = hidden_blocks >= 1 && hidden_blocks <= 160 &&
