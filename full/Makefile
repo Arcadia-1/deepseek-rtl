@@ -123,7 +123,9 @@ structural: | build
 	$(PYTHON) flow/memory.py
 burst-proof: | build
 	yosys -ql build/stream-proof.log tests/stream_contract.ys
-	@test "$$(grep -Fc 'SAT proof finished - no model found: SUCCESS!' build/stream-proof.log)" -eq 2
+	@test "$$(grep -Fc 'SAT proof finished - no model found: SUCCESS!' build/stream-proof.log)" -eq 3
+	@test "$$(grep -Fc 'Induction step proven: SUCCESS!' build/stream-proof.log)" -eq 1
+	@test "$$(grep -Fc 'SAT solving finished - model found:' build/stream-proof.log)" -eq 2
 burst-synth: | build
 	cd .. && yosys -ql full/build/burst-synthesis.log full/burst.ys >full/build/burst-errors.log 2>&1 || { tail -24 full/build/burst-synthesis.log; exit 1; }
 	cat build/burst-stat.txt
@@ -140,8 +142,12 @@ ics55-logic: toolchain
 ics55: toolchain
 	PYTHON="$(abspath $(PYTHON))" ./flow/block.sh
 
-.PHONY: burst-test dense-wide-test timing-500 ablation verify verify-real
-burst-test: | build
+.PHONY: burst-test burst-stress dense-wide-test timing-500 ablation verify verify-real
+build/stream-stress/Vds_axi_stream: ../rtl/ds_sram_dp.sv rtl/ds_axi_stream.sv tests/stream_stress.cpp | build
+	verilator -Wall --cc --exe --build -j 4 -O3 --top-module ds_axi_stream -Mdir build/stream-stress ../rtl/ds_sram_dp.sv rtl/ds_axi_stream.sv "$(CURDIR)/tests/stream_stress.cpp"
+burst-stress: build/stream-stress/Vds_axi_stream
+	$<
+burst-test: burst-stress | build
 	iverilog -g2012 -s stream_test -o build/stream $(MEM) rtl/ds_axi_stream.sv tests/stream.sv
 	vvp build/stream
 build/dense-wide/Vds_dense: $(MEM) rtl/ds_dense.sv tests/dense.cpp | build

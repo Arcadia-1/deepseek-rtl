@@ -29,6 +29,15 @@ make verify-real
 
 Run `make cpu-compare` after `make verify-real` on the shared host. It includes the pin-level test and six uninstrumented BOS block 0 runs. Cross RV32IM and RV32IMC with `DS_CACHE_MODE=word` (4 bytes), `discard` (8 bytes without store probes) and `merge` (8 bytes with probes). Each uses 16 KiB of data, the posted queue and wide MoE. Require identical 30,724 words of pre, x, y and residual state across all runs. Within each ISA require identical Lite write counts by class, Lite weight reads, bursts and beats. Merge must reduce both cycles and Lite reads relative to discard. Report the 4-byte comparison separately before selecting a default. Keep `build/cpu-compare.csv`, `build/cache-*.log` and private `build/cache-*-state.u32` snapshots. Layout and stalls can affect the totals.
 
+### Burst fault recovery and throughput
+
+On simhost, run `make burst-test` and `make burst-proof` from `full/`. Both are part of `make verify`. Run `make burst-stress` for just the seeded traffic test.
+
+- [The pin-level slave](tests/stream_stress.cpp) stalls the first address, fills all 16 read credits before returning data and assigns each burst a 30–80 cycle minimum delay. Ordered responses may wait longer behind prior bursts. Three fixed seeds exercise AR stalls, response gaps, consumer pauses, 4 KiB crossings and repeated FIFO wraps. Each accepted local byte is checked against its logical offset. Unused narrow lanes contain deliberately incorrect bytes.
+- Stop with the 32-word FIFO full, repeat with a late DECERR, and abort with the sixteenth address stalled. Early clear must leave every outstanding transfer intact. Require clean drain for a normal stop and a sticky fault for both error cases. Each recovery reads the same offsets with new data without a hardware reset.
+- The continuous 128 KiB aligned case requires at least 80% payload utilization from the first address offer through the final local transfer. Divide payload bytes by 32 times the reported cycle count. This isolates the reader and excludes real memory-controller contention, compute stalls, scale traffic and chip timing.
+- [The formal harness](tests/stream_contract.sv) leaves clear, abort, stop, mapping and response inputs unconstrained for safety checks. [The Yosys script](tests/stream_contract.ys) requires three bounded proofs, one temporal induction result and two reachable witnesses in `build/stream-proof.log`. The bounded runs check 12 steps at four and sixteen credits and seven steps for the independent first-address oracle. Induction at sixteen credits covers control, FIFO accounting, response faults and address stability. It excludes payload values, address bounds and eventual progress. The separate witnesses require credit saturation and delivery following a stalled address, abort, drain and clear.
+
 ### Partial-checkpoint tests
 
 | Target | Coverage |
