@@ -69,7 +69,8 @@ static float rms(const float*x,int n){
 }
 static void norm(float*x,int n,Tensor w){
     float r=rms(x,n);
-    for(int j=0;j<n;j++)x[j]=bf(x[j]*r*bload(w.w,j));
+    ScalarStream gains=scalar_stream(w.w,0,n,2);
+    for(int j=0;j<n;j++)x[j]=bf(x[j]*r*next_bf16(&gains));
 }
 static float decode8(unsigned code){
     int e=(code>>3)&15;
@@ -207,9 +208,10 @@ static u32 encode8(float a){
 static void alternate_gate(const Layer*l,const float*x){
     static float score[384];
     linear(l->gate,x,score,384,H,BF16,0);
+    ScalarStream bias=scalar_stream(l->bias.w,0,384,4);
     IO[9]=0x10000|(H/32)|((F/32)<<8);
     for(int i=0;i<384;i++){
-        float b=fload(l->bias.w,i)*65536;
+        float b=next_fp32(&bias)*65536;
         IO[28]=(u32)(int)(b+(b<0?-.5f:.5f));
         IO[10]=(u32)(gate_score(score[i])*65536+.5f);
     }
@@ -246,12 +248,13 @@ static void moe(const Layer*l,const float*x,float*y){
     int wide=0;
     for(int j=0;j<H;j++)if(ab(x[j])>=32)wide=1;
     if(!wide){
+        ScalarStream bias=scalar_stream(l->bias.w,0,384,4);
         IO[9]=(H/32)|((F/32)<<8);
         for(int j=0;j<H;j++)IO[10]=bits(x[j])>>16;
         // The burst front end retains all 384 biases during a single DMA.
         u32 gate_table=IO[31]&1;
         for(int e=0;e<384;e++){
-            float b=fload(l->bias.w,e)*65536;
+            float b=next_fp32(&bias)*65536;
             u32 value=(u32)(int)(b+(b<0?-.5f:.5f));
             if(gate_table) IO[31]=value;
             else{
@@ -343,8 +346,9 @@ static void mix(const Tensor*t){
     collapse();
     float a[24],s[3],r=rms(residual,4*H);
     linear(t[0],residual,a,24,4*H,FP32,0);
-    for(int i=0;i<3;i++)s[i]=fload(t[1].w,i);
-    for(int i=0;i<24;i++)a[i]=a[i]*r*s[i<4?0:i<8?1:2]+fload(t[2].w,i);
+    ScalarStream scales=scalar_stream(t[1].w,0,3,4),bases=scalar_stream(t[2].w,0,24,4);
+    for(int i=0;i<3;i++)s[i]=next_fp32(&scales);
+    for(int i=0;i<24;i++)a[i]=a[i]*r*s[i<4?0:i<8?1:2]+next_fp32(&bases);
     for(int i=0;i<4;i++){
         pre[i]=sigmoid(a[i])+1e-6f;
         post[i]=2*sigmoid(a[i+4]);
@@ -390,11 +394,12 @@ static void engram(const Layer*l,int which,int pos){
             int c=(back-1)*8+head;
             u32 prime=PRIMES[24*which+c],row=offset+(u32)(hash%prime);
             offset+=prime;
-            u64 pw=l->table.w+(u64)row*EG,ps=l->table.s+(u64)row*(EG/32);
+            ScalarStream scales=scalar_stream(l->table.s,(u64)row*(EG/32),EG/32,1);
+            ScalarStream weights=scalar_stream(l->table.w,(u64)row*EG,EG,1);
             for(int j=0;j<EG;j+=32){
-                u32 e=byte_at(ps+j/32);
+                u32 e=scalar_next(&scales);
                 float sc=e?val(e<<23):val(0x400000);
-                for(int k=0;k<32;k++)eg_in[c*EG+j+k]=bf(decode8(byte_at(pw+j+k))*sc);
+                for(int k=0;k<32;k++)eg_in[c*EG+j+k]=bf(decode8(scalar_next(&weights))*sc);
             }
         }
     }
@@ -404,10 +409,14 @@ static void engram(const Layer*l,int which,int pos){
     quant8(eg_in,24*EG);
     linear(l->ew,eg_in,eg_out,5*H,24*EG,FP8,1);
 #endif
+    ScalarStream eq=scalar_stream(l->eq.w,0,4*H,2),ek=scalar_stream(l->ek.w,0,4*H,2);
     for(int i=0;i<4;i++){
         float *v=residual+i*H,*key=eg_out+i*H;
         float a=0;
-        for(int j=0;j<H;j++)a+=v[j]*key[j]*bload(l->eq.w,i*H+j)*bload(l->ek.w,i*H+j);
+        for(int j=0;j<H;j++){
+            float qe=next_bf16(&eq),ke=next_bf16(&ek);
+            a+=v[j]*key[j]*qe*ke;
+        }
         a*=rms(v,H)*rms(key,H)*invsqrt((float)H);
         float b=ab(a)<1e-6f?1e-6f:ab(a);
         float gate=sigmoid((a<0?-b:b)*invsqrt(b));
@@ -493,10 +502,11 @@ static void attention_heads(const Layer*l,int layer,int pos,float*w){
     for(int i=0;i<local;i++)slots[i]=window[layer][(pos+1-local+i)%WIN];
     for(int i=0;i<count;i++)slots[i+local]=gather[i];
     float scores[WIN+KEEP];
+    ScalarStream sinks=scalar_stream(l->sink.w,0,N,4);
     for(int h=0;h<N;h++){
         float *query=q+h*D,*res=o+h*D;
         rotate(query,D,pos,src>=0,0);
-        float sink=fload(l->sink.w,h),peak=sink;
+        float sink=next_fp32(&sinks),peak=sink;
         for(int i=0;i<local+count;i++){
             float z=ordered_dot(query,slots[i],D);
             scores[i]=z*invsqrt((float)D);
@@ -538,8 +548,9 @@ static void attention(const Layer*l,int layer,int pos){
 #endif
 static void embed(int pos){
     const Model*m=MODEL;
+    ScalarStream row=scalar_stream(m->embedding.w,(u64)seq[pos]*(2*H),H,2);
     for(int j=0;j<H;j++){
-        float e=bload(m->embedding.w,seq[pos]*H+j);
+        float e=next_bf16(&row);
         for(int i=0;i<4;i++)residual[i*H+j]=e;
     }
     for(int i=0;i<4;i++)pre[i]=i==0;
@@ -596,7 +607,8 @@ __attribute__((section(".start"),noreturn)) void _start(void){
     if(IO[ProjectionLaunch]!=Tile)stop(0x122);
     for(int t=0;t<Tile;t++){
         float *src=context[t].input;
-        for(int j=0;j<H;j++)src[j]=bload(MODEL->embedding.w,(j+137*t)%H);
+        ScalarStream row=scalar_stream(MODEL->embedding.w,0,H,2);
+        for(int j=0;j<H;j++)src[(j+H-(137*t)%H)%H]=next_bf16(&row);
         norm(src,H,l->norm[0]);
     }
     __asm__ volatile("" ::: "memory");
@@ -619,7 +631,8 @@ __attribute__((section(".start"),noreturn)) void _start(void){
 #elif defined(PROBE)
     // Diagnostic firmware: export raw FP32 projection words, NOT token IDs.
     const Layer*l=MODEL->layer;
-    for(int j=0;j<H;j++)x[j]=bload(MODEL->embedding.w,j);
+    ScalarStream row=scalar_stream(MODEL->embedding.w,0,H,2);
+    for(int j=0;j<H;j++)x[j]=next_bf16(&row);
     norm(x,H,l->norm[0]);
     for(int j=0;j<H;j++)IO[1]=bits(x[j]);
     quant8(x,H);

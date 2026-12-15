@@ -34,6 +34,28 @@ static void reference(float *x,int n,int group){
 }
 
 static int hot_paths(void){
+    // Include large Engram offsets, exact final elements and a displacement
+    // that would wrap back to the same 64-bit address range if added first.
+    const u64 slot=1ull<<40;
+    for(u32 width=1;width<=4;width*=2){
+        for(u64 i=1;i<=63;i++){
+            u64 base=i*slot;
+            if(!scalar_span_valid(base,slot-32*width,32,width) ||
+               !scalar_span_valid(base+slot-width,0,1,width) ||
+               !scalar_span_valid(base,384016681ull*256,256,width))return 22;
+            if(scalar_span_valid(base,slot-32*width,33,width) ||
+               scalar_span_valid(base+slot-width,width,1,width) ||
+               scalar_span_valid(base,~(u64)0-width+1,2,width) ||
+               scalar_span_valid(base,0,0,width))return 23;
+            for(u32 mis=1;mis<width;mis++)
+                if(scalar_span_valid(base+mis,0,1,width) ||
+                   scalar_span_valid(base,mis,1,width))return 24;
+        }
+    }
+    if(scalar_span_valid(0,0,1,1) || scalar_span_valid(64*slot,0,1,1) ||
+       scalar_span_valid(slot,0,1,0) || scalar_span_valid(slot,0,1,3) ||
+       scalar_span_valid(~(u64)0,1,1,1))return 25;
+    puts("PASS scalar span bounds, slot carries and natural alignment");
     // Every legal page survives intact, including address bit 31. All
     // sixteen excess bits must reach the hardware reserved-bit check.
     for(u64 page=0;page<(1u<<17);page++){

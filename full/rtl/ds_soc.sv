@@ -130,7 +130,11 @@ module ds_soc #(
                        (store && port == ds_pkg::HaltPort && !cmd_ready && cpu_wdata == 0);
     wire partial = store && !(&cpu_strb);
     wire io_fault = mmio && (bad_port || partial || blocked_by_dense || no_producer || bad_command);
-    wire weight_fault = fenced && cpu_addr[31] && (store || dbusy);
+    // The scalar aperture is read-only data. Reject an instruction fetch
+    // before it can issue a weight request, even with a valid page.
+    wire weight_access = fenced && cpu_addr[31];
+    wire bad_weight_op = cpu_instr || store;
+    wire weight_fault = weight_access && (bad_weight_op || dbusy);
     wire io = mmio && !io_fault;
     wire wr = io && store;
     wire rd = io && !store;
@@ -199,7 +203,7 @@ module ds_soc #(
     wire [31:0] dense_result;
     logic scalar_ack;
     logic [31:0] scalar_data;
-    wire scalar = fenced && cpu_addr[31] && !store && free_bus && !scalar_ack;
+    wire scalar = weight_access && !bad_weight_op && free_bus && !scalar_ack;
     assign weight_valid = active && (mreq || dreq || scalar);
     assign weight_addr  = mbusy ? dma_addr : dbusy ? dense_addr : {page, cpu_addr[30:0]};
     ds_dense #(

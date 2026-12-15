@@ -48,8 +48,10 @@ def compare_stack(profile):
     private=run('stack',profile)
     match(external,private)
     a,b=external[1],private[1]
-    for key in ('cycles','reads','writes','rd_stack','wr_stack','rd_work','wr_work','beats','bursts'):
+    for key in ('cycles','reads','writes','rd_stack','wr_stack','rd_work','wr_work','rd_weight','beats','bursts'):
         print(key,'external',a[key],'private',b[key])
+    if a['rd_weight']!=b['rd_weight']:
+        raise ValueError('stack placement changed Lite weight reads')
     if a['writes']-a['wr_stack']!=b['writes']-b['wr_stack']:
         raise ValueError('stack placement changed writes outside the stack')
     if not profile:

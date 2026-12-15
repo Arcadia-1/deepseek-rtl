@@ -35,7 +35,7 @@ Progress is (position << 8) | layer with zero-based layers. A bus fault preserve
 | 0x10000000–0x1FFFFFFF | 256 MiB banked KV aperture |
 | 0x20000000–0x3FFFFFFF | RoPE and compressed YaRN tables for the requested positions |
 | 0x40000000 | MMIO base, register numbers multiplied by four |
-| 0x80000000–0xFFFFFFFF | Scalar weights with high 17 bits selected by register 0 |
+| 0x80000000–0xFFFFFFFF | Read-only scalar weight data with high 17 bits selected by register 0 |
 
 ### CPU access checks
 
@@ -54,7 +54,7 @@ Only the first 256 bytes at 0x40000000 decode as control space. The rest of the 
 | 46 | Dot capacity or zero | Forbidden |
 | 47–63 | Forbidden | Forbidden |
 
-Status **0x126** halts the CPU on a reserved or mirrored address, forbidden direction, instruction fetch from MMIO, partial MMIO store, scalar weight store, idle result read, idle bias write or second start of an active MoE command. Partial writes to implemented prefill ports keep their specific codes 0x121 (32–40) and 0x123 (41–45). An invalid access cannot publish a token, consume a result, change configuration or launch a transfer. Older posted RAM stores drain before the access. An earlier command may already have issued external traffic. Follow the normal fault recovery procedure above.
+Status **0x126** halts the CPU on a reserved or mirrored address, forbidden direction, instruction fetch from MMIO or the scalar weight aperture, partial MMIO store, scalar weight store, idle result read, idle bias write or second start of an active MoE command. Partial writes to implemented prefill ports keep their specific codes 0x121 (32–40) and 0x123 (41–45). An invalid access cannot publish a token, consume a result, change configuration or launch a transfer. Older posted RAM stores drain before the access. An earlier command may already have issued external traffic. Follow the normal fault recovery procedure above.
 
 While a dense result is outstanding, only reads of register 8 and independently produced MoE results at 12 and 14 can proceed in control space. Waiting for the weight bus to become free would block the only CPU capable of retiring the dense row. Other MMIO and scalar weight accesses at this point halt with 0x126. Ordinary RAM accesses remain legal.
 
@@ -81,7 +81,13 @@ Write zeros outside the listed fields. A nonzero reserved bit halts the SoC with
 | 29 | 7–0 hold the activation scale |
 | 30 | 6–0 select the physical bank |
 
-[Scalar loads](fw/model.h) fold address bit 63 into a reserved page bit. A plain RV32 store of the address shifted right by 31 would discard that bit. Every bit in positions 48–63 of the computed address now triggers rejection. A correctly encoded address still goes through shard translation and the target can still return a read error. These checks cannot detect a different in-range pointer, a corrupt tensor or arithmetic that wrapped before the address reached the driver.
+### Scalar weight streams
+
+The [RV32 reader](fw/model.h) takes a descriptor base, byte displacement, positive element count and width of 1, 2 or 4 bytes. The base and displacement must be naturally aligned. Before adding the displacement, firmware checks the original slot (1–63) and subtracts the original 40-bit offset from the slot capacity. Both the displacement and all requested elements must fit in the remaining bytes. This catches a bad embedding base even when adding a token's row displacement would land at byte zero of a valid adjacent shard. It also covers the large Engram table and scale offsets.
+
+Each stream retains one 32-bit word. A leading partial word is fetched once. The reader then fetches each following word once and extracts only the selected little-endian bytes, BF16 halves or FP32 words. Each refill programs register 0 again, including when two streams alternate or a row crosses a 2 GiB page or 4 GiB low-word boundary. Address bit 63 still folds into a reserved page bit to prevent truncation on an RV32 store. The hardware treats this aperture as data only. A jump to a mapped weight page must fault before a scalar weight request.
+
+Firmware stops with 0x126 for a malformed span or an attempt to consume an exhausted stream. A structurally valid span still goes through the hardware map on each refill. An absent mapping or a read outside its configured length produces 0x301. A read response error produces 0x303. A late failure may follow earlier successful accesses. Discard output and restore work RAM before restarting. These checks cannot detect a different legal tensor or corrupted in-range contents. Verify the checkpoint and generated descriptors before loading them.
 
 ### Matrix setup and reuse
 
@@ -93,7 +99,7 @@ An incomplete dense launch halts with 0x120. An incomplete projection or a proje
 
 On simhost, `make -C full mmio-test` includes a [16-step bounded check](tests/matrix_contract.sv) of the field masks and matrix programming with the MoE engine idle. Require one proof and two witnesses. The first reaches a dense launch, projection launch and rejected stale retry in order. The second checks a malformed high half with all other required fields present. It probes the controller after rejection. The real CPU halts at the bad store. Directed tests cover active native and bypass phases, soft clear and restart.
 
-The [RV32 tests](tests/matrix_soc.py) omit each field at boot and after a valid command, compare exact FP32 results and count transactions on both AXI channels. A bank overflow must allow exactly the earlier work store. The production ELF then reads a synthetic embedding pointer. With no backing bytes a legal pointer must produce one weight read and 0x303. Corruption in bit 48, 62 or 63 must instead produce zero weight reads and 0x126. Run `make -C full stack-build` for the additional tiled and private-stack cases.
+The [RV32 tests](tests/matrix_soc.py) omit each field at boot and after a valid command, compare exact FP32 results and count transactions on both AXI channels. A bank overflow or jump into weights must allow exactly the earlier work store. Production firmware reads synthetic embedding descriptors with distinct 0x126, 0x301 and 0x303 outcomes. The [stream test](tests/scalar_soc.py) checks independent slot selection, retained lanes, boundary crossings and exhaustion. Run `make -C full mmio-test` and `make -C full stack-build` on simhost to cover all four AXI configurations.
 
 ### MoE transfer order
 

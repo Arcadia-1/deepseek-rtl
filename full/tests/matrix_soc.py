@@ -86,38 +86,57 @@ def sweep(path, bus):
     log = execute(path, bus, code, 'KV bank overflow', [], FAULT, writes=1)
     if 'pos=0 layer=42 ' not in log or ' wr_work=1 ' not in log or ' rd_weight=0 ' not in log:
         raise ValueError(f'{bus} bank fault crossed a store fence\n{log}')
+    # Program slot one and jump into a backed scalar page. The older
+    # work store still has to retire before the instruction fault.
+    code = SETUP + (0x20000193,store(3,1),0x800001b7,MARK,store(7,4),
+                    0x00018067) + UNEXPECTED
+    log = execute(path, bus, code, 'scalar instruction fetch', [], FAULT, writes=1)
+    if 'pos=0 layer=42 ' not in log or ' wr_work=1 ' not in log or ' rd_weight=0 ' not in log:
+        raise ValueError(f'{bus} scalar instruction issued a read or lost the fence\n{log}')
     print('PASS matrix setup, stale halves, ordered handoff and traffic', bus, flush=True)
 
 
 def embedding_fault(path, bus):
     # Use the production firmware and the real embedding descriptor ABI.
-    # Map slot one without backing bytes. A valid pointer must reach the
-    # bus and get DECERR. A malformed page must fault before any weight AR.
+    # Map two consecutive slots without backing bytes. A carry into
+    # the next slot must fail before it can reach a valid translation.
     tiled = bus in ('prefill', 'stack')
     elf = ROOT/'build'/('prefill.elf' if tiled else 'release.elf')
     top = 'Vds_soc_axi' if bus == 'axi' else 'Vds_soc_burst'
     lines = [f'R {0x04000000} embedding.bin', f'R {0x05800000} prompt.bin']
-    (path/'prompt.bin').write_bytes(struct.pack('<4I', 1, 1, 5120, 0))
+    (path/'map.cfg').write_bytes(b''.join(
+        bytes([i])+(BASE+96*(i-1)).to_bytes(5,'big')+(96).to_bytes(5,'big')
+        for i in (1,2)))
     for name, addr, data in segments(elf):
         (path/name).write_bytes(data)
         lines.append(f'R {addr} {name}')
     (path/'axi.txt').write_text('\n'.join(lines)+'\n')
     env = {k: v for k, v in os.environ.items() if not k.startswith('DS_')}
     env.update(DS_LIMIT='300000', DS_TEST_RESTART='1')
-    for excess in (0, 1 << 48, 1 << 62, 1 << 63):
-        (path/'embedding.bin').write_bytes(struct.pack('<QQ', (1 << 40) | excess, 0))
+    slot, row = 1 << 40, 2*5120
+    cases = [
+        (slot,0,0x303), (slot+2,0,0x303), (slot+1,0,FAULT),
+        (slot+96,0,0x301), (3*slot,0,0x301),
+        (0,0,FAULT), (64*slot,0,FAULT),
+        (slot-row,1,FAULT), (2*slot-row,1,FAULT),
+        (2*slot-row+2,0,FAULT), ((1 << 64)-row,1,FAULT),
+        *((slot | (1 << bit),0,FAULT) for bit in (48,62,63)),
+    ]
+    for pointer,token,status in cases:
+        (path/'prompt.bin').write_bytes(struct.pack('<4I', 1, 1, 5120, token))
+        (path/'embedding.bin').write_bytes(struct.pack('<QQ', pointer, 0))
         proc = subprocess.run([ROOT/'build'/bus/top, path], cwd=ROOT.parent, env=env,
                               text=True, capture_output=True)
-        status = FAULT if excess else 0x303
+        no_read = status != 0x303
         log = proc.stderr
         missing = f'DECERR address={BASE} weight_reads=0'
         if (proc.returncode != 1 or proc.stdout or
                 f'tokens=0 halted=1 status={status} trap=0' not in log or
-                f' rd_weight={0 if excess else 1} ' not in log or
+                f' rd_weight={0 if no_read else 1} ' not in log or
                 (bus != 'axi' and ' bursts=0 beats=0 ' not in log) or
-                ('DECERR' in log if excess else missing not in log)):
-            raise ValueError(f'{bus} embedding excess {excess:#x}\n{proc.stdout}\n{log}')
-    print('PASS malformed scalar pages rejected before weight AR and legal DECERR', bus, flush=True)
+                ('DECERR' in log if no_read else missing not in log)):
+            raise ValueError(f'{bus} embedding {pointer:#x} token {token}\n{proc.stdout}\n{log}')
+    print('PASS malformed scalar pages, spans, alignment and legal DECERR', bus, len(cases), flush=True)
 
 
 if __name__ == '__main__':

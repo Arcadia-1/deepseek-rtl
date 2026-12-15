@@ -63,6 +63,7 @@ static int halt_test(){
         {load(79),access_fault},     // former status alias at +0x13c
         {store(1,2),access_fault,false,0x600000b7}, // high bit of alias range
         {store(0,2),access_fault,false,0x800000b7}, // scalar weight store
+        {0x00018067,access_fault,false,0x800001b7}, // jalr x0,0(x3) into scalar weights
         {0x00408067,access_fault},   // jalr x0,4(x1) fetch from readable MMIO
         // Start H=F=32, then try to start again before providing X.
         {store(9,3),access_fault,false,0x10100193,store(9,3)}

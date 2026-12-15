@@ -37,6 +37,7 @@ lint: | build
 	verilator --lint-only -Wall --top-module ds_axi_bridge $(MEM) rtl/ds_axi_bridge.sv rtl/ds_weight_map.sv
 build/%.elf: fw/model.h fw/index.h fw/projection.h fw/prefill.h fw/main.c fw/link.ld fw/compile.sh | build
 	PYTHON=$(PYTHON) sh fw/compile.sh $*
+build/scalar-probe.elf: tests/scalar_probe.c
 $(SIM): $(RTL) $(ROM) sim/ram.cpp | build
 	verilator --cc --exe --build -j 4 -O3 $(SIM_FLAGS) --top-module ds_soc -Mdir build/obj $(RTL) "$(CURDIR)/sim/ram.cpp" >build/cc.log 2>&1 || { tail -40 build/cc.log; exit 1; }
 $(AXI): $(RTL) $(ROM) sim/axi.cpp sim/layer_trace.hpp tests/halt.hpp | build
@@ -113,9 +114,10 @@ matrix-proof: | build
 moe-mmio-test: | build
 	iverilog -g2012 -s moe_mmio_test -o build/moe-mmio ../rtl/ds_pkg.sv rtl/ds_moe_mmio.sv tests/moe_mmio.sv
 	vvp build/moe-mmio
-mmio-test: moe-mmio-test matrix-proof halt-test build/release.elf
+mmio-test: moe-mmio-test matrix-proof halt-test build/release.elf build/scalar-probe.elf
 	$(PYTHON) tests/mmio_soc.py
 	$(PYTHON) tests/matrix_soc.py axi burst
+	$(PYTHON) tests/scalar_soc.py axi burst
 halt-test: $(AXI) $(BURST)
 	iverilog -g2012 -s host_output_test -o build/host-output rtl/ds_host_output.sv tests/host_output.sv
 	vvp build/host-output
@@ -235,9 +237,10 @@ projection-test: | build
 	iverilog -g2012 -DDS_CHECK_SRAM -s projection_test -o build/projection $(MEM) rtl/ds_dense.sv rtl/ds_fp8_block.sv rtl/ds_projection_dma.sv tests/projection_dma.sv
 	vvp build/projection
 .PHONY: prefill-build prefill-window-build
-prefill-build: residual-test fp8-block-test projection-test $(PREFILL) build/small.elf build/small-prefill.elf build/prefill.elf build/small-symbols.elf build/small-prefill-symbols.elf
+prefill-build: residual-test fp8-block-test projection-test $(PREFILL) build/small.elf build/small-prefill.elf build/prefill.elf build/small-symbols.elf build/small-prefill-symbols.elf build/scalar-probe.elf
 	cd .. && full/$(PREFILL) --halt-test
 	$(PYTHON) tests/matrix_soc.py prefill
+	$(PYTHON) tests/scalar_soc.py prefill
 prefill-test: prefill-build
 	$(PYTHON) tests/prefill.py
 .PHONY: projection-real prefill-window
@@ -296,6 +299,7 @@ stack-build: stack-test stack-proof prefill-build $(STACK)
 	cd .. && full/$(STACK) --halt-test
 	$(PYTHON) tests/stack_soc.py
 	$(PYTHON) tests/matrix_soc.py stack
+	$(PYTHON) tests/scalar_soc.py stack
 stack-real: $(STACK) $(PREFILL) build/prefill.elf build/prefill-symbols.elf audit
 	$(PYTHON) tests/residual_real.py --stack
 stack-profile: $(STACK) $(PREFILL) build/prefill-profile.elf audit
