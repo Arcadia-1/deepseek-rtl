@@ -84,6 +84,18 @@ Use disjoint word-aligned buffers wholly within [0x10000, 0x4000000). Each eleme
 
 For each column, collapse starts from positive zero and adds the four weighted residuals in stream order. Expansion seeds four accumulators with the corresponding post coefficient times the sublayer output. Each old residual then contributes to all four outputs before the first in-place write. The [pipeline](rtl/ds_mix_mac.sv) uses a 24 × 8 significand multiply, separate binary32 rounding of product and sum, gradual underflow, and ties to even. Round each final sum to BF16 once. Nonfinite data, nonzero padding, arithmetic overflow, malformed commands and out-of-range spans stop the core with 0x123. Restore working RAM before retrying because earlier columns can already have committed.
 
+## Ordered dot product
+
+The same controller supports a read-only command on `Prefill=1`. The tiled firmware checks register 46 for a capacity of 20,480 elements and stops with 0x125 if unavailable. The hardware returns zero capacity when absent.
+
+1. Write two word-aligned byte addresses to registers 42 and 43. Do not submit coefficients. Both spans must fit in [0x10000, 0x4000000). They may overlap.
+2. Write the element count to register 45, a full word between 32 and 20,480 inclusive and divisible by 32. The doorbell drains older stores and consumes both pointers. The CPU waits while the DMA owns RAM.
+3. Read the binary32 result from register 45. The result is valid after completion and resets to zero on reset. A failed transaction halts the SoC. Reset before retrying.
+
+The controller uses one aligned 64-bit RAM read per touched line per operand. Identical pointers fetch one stream for a sum of squares. Each input is a finite BF16 value in bits 31–16 with bits 15–0 clear. Unused neighbors outside the span are ignored. Starting at +0, process indices in ascending order. Round each product and each sum separately to binary32 with ties to even. The next term waits for the preceding rounded sum. There is no final BF16 rounding, RAM write or cache invalidation. A bad command, operand or overflow raises 0x123. An AXI read response error raises 0x303 through the bridge.
+
+The firmware uses this command for the sum in RMS normalization, attention query-key products and sparse index scores. The inverse square root, normalization scaling, rotary embeddings, softmax and weighted sum of values still execute in firmware. The serial firmware remains an independent software reduction control.
+
 ## Arithmetic and schedule
 
 1. Load 5,120 BF16 embedding values into four residual streams with initial pre weights [1,0,0,0]. Layers 1 and 14 hash 2/3/4-grams, retrieve 24 Engram vectors and add their gated contributions.

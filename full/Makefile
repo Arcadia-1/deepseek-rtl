@@ -248,3 +248,10 @@ residual-real: $(PREFILL) build/residual.elf build/symbols.elf audit
 	$(PYTHON) tests/residual_real.py
 residual-profile: $(PREFILL) build/profile.elf build/residual-profile.elf audit
 	$(PYTHON) tests/residual_real.py --profile
+
+.PHONY: integrated-real integrated-profile
+# Each comparison reuses build/layer0 for all three captures. Run serially.
+integrated-real: $(PREFILL) build/residual.elf build/prefill.elf build/prefill-symbols.elf build/prefill-control.elf build/prefill-control-symbols.elf audit
+	$(PYTHON) tests/residual_real.py --integrated
+integrated-profile: $(PREFILL) build/residual-profile.elf build/prefill-control-profile.elf build/prefill-profile.elf audit
+	$(PYTHON) tests/residual_real.py --integrated --profile
