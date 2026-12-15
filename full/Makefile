@@ -4,6 +4,7 @@ RTL = $(MEM) vendor/picorv32.v $(wildcard rtl/*.sv) $(filter-out $(MEM),$(wildca
 ROM = ../rtl/gate.hex ../rtl/silu.hex
 SIM = build/obj/Vds_soc
 AXI = build/axi/Vds_soc_axi
+AXI_HARNESS = sim/axi.cpp sim/trace_writes.hpp sim/layer_trace.hpp tests/halt.hpp
 VL = --x-initial unique --x-assign unique -Wno-TIMESCALEMOD -Wno-PINMISSING -Wno-DECLFILENAME
 SIM_FLAGS = $(VL) -DDS_CHECK_SRAM '-DDS_ROM_ROOT="$(abspath ..)"'
 .PHONY: all env lint smoke synth chip axi-synth bridge-test audit probe axi-probe index-test tp-test boot-test
@@ -37,9 +38,9 @@ lint: | build
 	verilator --lint-only -Wall --top-module ds_axi_bridge $(MEM) rtl/ds_axi_bridge.sv rtl/ds_weight_map.sv
 build/%.elf: fw/model.h fw/index.h fw/projection.h fw/prefill.h fw/main.c fw/link.ld fw/compile.sh | build
 	PYTHON=$(PYTHON) sh fw/compile.sh $*
-$(SIM): $(RTL) $(ROM) sim/ram.cpp | build
+$(SIM): $(RTL) $(ROM) sim/ram.cpp sim/trace_writes.hpp | build
 	verilator --cc --exe --build -j 4 -O3 $(SIM_FLAGS) --top-module ds_soc -Mdir build/obj $(RTL) "$(CURDIR)/sim/ram.cpp" >build/cc.log 2>&1 || { tail -40 build/cc.log; exit 1; }
-$(AXI): $(RTL) $(ROM) sim/axi.cpp sim/layer_trace.hpp tests/halt.hpp | build
+$(AXI): $(RTL) $(ROM) $(AXI_HARNESS) | build
 	verilator --cc --exe --build -j 4 -O3 $(SIM_FLAGS) --top-module ds_soc_axi -Mdir build/axi $(RTL) "$(CURDIR)/sim/axi.cpp" >build/axi-cc.log 2>&1 || { tail -40 build/axi-cc.log; exit 1; }
 .PHONY: trace-build
 trace-build: build/prefill/Vds_soc_burst build/release.elf build/symbols.elf build/prefill.elf build/prefill-symbols.elf
@@ -47,7 +48,12 @@ trace-build: build/prefill/Vds_soc_burst build/release.elf build/symbols.elf bui
 quality-test:
 	$(PYTHON) tests/quality_test.py
 	$(PYTHON) tests/trace_test.py
-smoke: quality-test $(SIM) build/small.elf
+.PHONY: trace-writes-test
+build/trace-writes: tests/trace_writes.cpp sim/trace_writes.hpp | build
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -Werror $< -o $@
+trace-writes-test: build/trace-writes
+	$<
+smoke: quality-test trace-writes-test $(SIM) build/small.elf
 	$(PYTHON) tests/fixture.py
 	cd .. && DS_LOGITS=64 DS_STALL=1 DS_LIMIT=1200000000 full/$(SIM) full/build/small >full/build/tokens.log 2>full/build/small.log || { tail -20 full/build/small.log; exit 1; }
 	$(PYTHON) tests/check.py
@@ -103,7 +109,7 @@ layer0: $(AXI) build/symbols.elf audit
 	$(PYTHON) tests/layer0.py
 
 BURST = build/burst/Vds_soc_burst
-$(BURST): $(RTL) $(ROM) sim/axi.cpp sim/layer_trace.hpp tests/halt.hpp | build
+$(BURST): $(RTL) $(ROM) $(AXI_HARNESS) | build
 	verilator --cc --exe --build -j 4 -O3 $(SIM_FLAGS) -CFLAGS -DDS_BURST --top-module ds_soc_burst -Mdir build/burst $(RTL) "$(CURDIR)/sim/axi.cpp" >build/burst-cc.log 2>&1 || { tail -25 build/burst-cc.log; exit 1; }
 .PHONY: halt-test mmio-test moe-mmio-test
 moe-mmio-test: | build
@@ -196,9 +202,9 @@ tile-test: | build
 
 # Isolate cache-line and instruction encoding effects. Keep the same AXI
 # memory model, posted queue, wide MoE, numerical checks and data capacity.
-build/burst-discard/Vds_soc_burst: $(RTL) $(ROM) sim/axi.cpp sim/layer_trace.hpp tests/halt.hpp | build
+build/burst-discard/Vds_soc_burst: $(RTL) $(ROM) $(AXI_HARNESS) | build
 	verilator --cc --exe --build -j 4 -O3 $(SIM_FLAGS) "-GProbeStores=1'b0" -CFLAGS -DDS_BURST --top-module ds_soc_burst -Mdir build/burst-discard $(RTL) "$(CURDIR)/sim/axi.cpp" >build/burst-discard.log 2>&1 || { tail -25 build/burst-discard.log; exit 1; }
-build/burst-word/Vds_soc_burst: $(RTL) $(ROM) sim/axi.cpp sim/layer_trace.hpp tests/halt.hpp | build
+build/burst-word/Vds_soc_burst: $(RTL) $(ROM) $(AXI_HARNESS) | build
 	verilator --cc --exe --build -j 4 -O3 $(SIM_FLAGS) "-GLine64=1'b0" -CFLAGS -DDS_BURST --top-module ds_soc_burst -Mdir build/burst-word $(RTL) "$(CURDIR)/sim/axi.cpp" >build/burst-word.log 2>&1 || { tail -25 build/burst-word.log; exit 1; }
 .PHONY: cache-soc-test cpu-compare
 cache-soc-test: $(AXI) $(BURST) build/burst-discard/Vds_soc_burst build/burst-word/Vds_soc_burst
@@ -207,13 +213,16 @@ cpu-compare: cache-soc-test build/im-control.elf build/symbols.elf audit
 	$(PYTHON) tests/cpu_compare.py
 
 PREFILL = build/prefill/Vds_soc_burst
-$(PREFILL): $(RTL) $(ROM) sim/axi.cpp sim/layer_trace.hpp tests/halt.hpp | build
+.PHONY: trace-soc-test
+trace-soc-test: trace-writes-test $(SIM) $(PREFILL)
+	$(PYTHON) tests/trace_soc.py
+$(PREFILL): $(RTL) $(ROM) $(AXI_HARNESS) | build
 	verilator --cc --exe --build -j 4 -O3 $(SIM_FLAGS) "-GPrefill=1'b1" -CFLAGS "-DDS_BURST -DDS_PREFILL_TEST" --top-module ds_soc_burst -Mdir build/prefill $(RTL) "$(CURDIR)/sim/axi.cpp" >build/prefill-cc.log 2>&1 || { tail -40 build/prefill-cc.log; exit 1; }
 
 # The resumable diagnostic has its own model and outputs. Keep the normal
 # simulator as the uninterrupted reference, including for full checkpoints.
 SLICED = build/prefill-sliced/Vds_soc_burst
-$(SLICED): $(RTL) $(ROM) sim/axi.cpp sim/layer_trace.hpp sim/slice.hpp tests/halt.hpp | build
+$(SLICED): $(RTL) $(ROM) $(AXI_HARNESS) sim/slice.hpp | build
 	verilator --savable --cc --exe --build -j 4 -O3 $(SIM_FLAGS) "-GPrefill=1'b1" -CFLAGS "-std=c++17 -DDS_BURST -DDS_PREFILL_TEST -DDS_SLICED" --top-module ds_soc_burst -Mdir build/prefill-sliced $(RTL) "$(CURDIR)/sim/axi.cpp" >build/prefill-sliced-cc.log 2>&1 || { tail -40 build/prefill-sliced-cc.log; exit 1; }
 
 .PHONY: prefill-slice-build slice-test
@@ -274,7 +283,7 @@ integrated-profile: $(PREFILL) build/residual-profile.elf build/prefill-control-
 
 # Private stack variant uses exactly the same firmware as the prefill top.
 STACK = build/stack/Vds_soc_burst
-$(STACK): $(RTL) $(ROM) sim/axi.cpp sim/layer_trace.hpp tests/halt.hpp | build
+$(STACK): $(RTL) $(ROM) $(AXI_HARNESS) | build
 	verilator --cc --exe --build -j 4 -O3 $(SIM_FLAGS) "-GPrefill=1'b1" "-GStackRam=1'b1" -CFLAGS "-DDS_BURST -DDS_PREFILL_TEST -DDS_STACK_TEST" --top-module ds_soc_burst -Mdir build/stack $(RTL) "$(CURDIR)/sim/axi.cpp" >build/stack-cc.log 2>&1 || { tail -40 build/stack-cc.log; exit 1; }
 
 .PHONY: stack-test stack-proof stack-build stack-real stack-profile stack-structural stack-synth

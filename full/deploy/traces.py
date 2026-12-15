@@ -31,7 +31,12 @@ def payloads(source):
     if source not in ('rtl-serial','rtl-tiled','gpu'):
         raise ValueError('invalid trace source')
     return ['prompt.bin','tokens.log','logits.f32','residuals.f32'] + (
-        [] if source=='gpu' else ['axi.log'])
+        [] if source=='gpu' else ['axi.log','prefix.bin'])
+
+
+def compressed_size(positions):
+    # Three sources append once per pair. Source three appends every step.
+    return 512*(3*(positions//2)+positions)
 
 
 class Trace:
@@ -51,10 +56,26 @@ class Trace:
                 (n<self.budget and self.tokens[-1]!=EOS)):
             raise ValueError('incomplete generation or misplaced EOS')
         if source!='gpu':
+            summaries = []
+            checked = 0
             with (directory/'axi.log').open() as log:
-                summary, = [line.strip() for line in log if line.startswith('AXI cycles=')]
+                for line in log:
+                    if line.startswith('AXI cycles='):
+                        summaries.append(line.strip())
+                    if line.startswith('KV_CHECK'):
+                        length = len(self.ids)+checked
+                        expected = (f'KV_CHECK window_crossed={int(length>128)} sparse_replay='
+                                    f'[01] index={checked} positions={length} logits={self.vocab}')
+                        if summaries or not re.fullmatch(expected,line.strip()):
+                            raise ValueError('invalid prediction coverage record')
+                        checked += 1
+            summary, = summaries
             if not summary.endswith(f' tokens={n} halted=1 status=0 trap=0'):
                 raise ValueError('missing clean AXI completion')
+            if checked!=n:
+                raise ValueError('missing prediction coverage record')
+            if (directory/'prefix.bin').stat().st_size!=compressed_size(len(self.ids)+n-1):
+                raise ValueError('wrong compressed prefix size')
 
         def array(name, shape):
             path = directory/name
@@ -82,6 +103,7 @@ def finish(directory, source):
         json.dump(metadata,out,indent=2)
         out.write('\n')
     trace.commit = commit
+    trace.prefix_digest = metadata['files'].get('prefix.bin')
     return trace
 
 
@@ -92,6 +114,7 @@ def read(directory):
         raise ValueError(f'trace files changed in {directory}')
     trace = Trace(directory,source)
     trace.commit = metadata['commit']
+    trace.prefix_digest = metadata['files'].get('prefix.bin')
     if not re.fullmatch(r'[0-9a-f]{40}',trace.commit):
         raise ValueError('invalid source revision')
     if metadata['target_revision']!=(REV if trace.width==5120 else 'fixture'):

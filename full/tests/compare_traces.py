@@ -53,6 +53,8 @@ def reports(reference, actual, exact):
             return
     if len(reference.tokens)!=len(actual.tokens):
         raise ValueError('unequal trace lengths without a divergent prediction')
+    if exact and reference.prefix_digest!=actual.prefix_digest:
+        raise ValueError('serial and tiled compressed KV records differ')
 
 
 def main():

@@ -34,6 +34,8 @@ class LayerTrace {
     }
 public:
     bool enabled=false;
+    bool tiled() const {return stride!=0;}
+    bool at_head(uint32_t value) const {return value==((first()<<8)|39u) && layer==39;}
     void open(const std::string &dir,const char *layout,unsigned vocab,bool resume=false){
         std::istringstream args(layout);
         std::string extra;
@@ -82,7 +84,7 @@ public:
         capture();
     }
     void token(uint32_t value){
-        if(value!=((first()<<8)|39u) || layer!=39)
+        if(!at_head(value))
             throw std::runtime_error("token without 40 residual layers");
         capture();
         ++steps;

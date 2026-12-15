@@ -63,7 +63,7 @@ def layout(image, tiled):
 
 def capture(image,tiled):
     env = dict(os.environ, **layout(image,tiled))
-    for name in ('tokens.log','axi.log','logits.f32','residuals.f32','trace.json'):
+    for name in ('tokens.log','axi.log','logits.f32','residuals.f32','prefix.bin','trace.json'):
         if (image/name).exists():
             raise FileExistsError(f'use a fresh image, found {image/name}')
     with (image/'tokens.log').open('x') as tokens, (image/'axi.log').open('x') as log:

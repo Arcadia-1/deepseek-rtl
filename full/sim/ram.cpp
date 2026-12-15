@@ -10,6 +10,7 @@
 #include <vector>
 #include <cstring>
 #include <cstdlib>
+#include "trace_writes.hpp"
 struct Mapping {
     const unsigned char *p=nullptr;
     uint64_t size=0;
@@ -63,9 +64,13 @@ int main(int argc,char **argv)try{
     // Passive debug capture only. The firmware writes its output projection to RAM.
     std::ofstream trace;
     const char *count=std::getenv("DS_LOGITS");
-    unsigned columns=count?std::strtoul(count,nullptr,10):0;
+    uint32_t hidden;
+    std::memcpy(&hidden,ram+0x05800008,4);
+    const unsigned columns=count ? (hidden==32 ? 64u : 129280u) : 0;
+    LogitWrites coverage(columns);
     if(columns){
-        if(columns>129280)throw std::runtime_error("invalid logit count");
+        if((hidden!=32 && hidden!=5120) || std::string(count)!=std::to_string(columns))
+            throw std::runtime_error("invalid logit count");
         trace.exceptions(std::ios::failbit|std::ios::badbit);
         trace.open(dir+"logits.f32",std::ios::binary);
     }
@@ -104,11 +109,16 @@ int main(int argc,char **argv)try{
         }
         t.eval();
         if(t.rst_n && t.ram_valid && t.ram_ready && t.ram_strb){
+            if(columns)coverage.store(addr,t.ram_strb);
             for(int i=0;i<4;i++)if(t.ram_strb&(1<<i))cell[i]=t.ram_wdata>>(8*i);
         }
         if(t.rst_n && t.weight_valid && t.weight_ready)reads++;
         if(t.rst_n && t.token_valid && t.token_ready){
-            if(columns)trace.write(reinterpret_cast<char*>(ram+0x05400000),columns*4);
+            if(columns){
+                coverage.token();
+                trace.write(reinterpret_cast<char*>(ram+0x05400000),columns*4);
+                trace.flush();
+            }
             std::cout<<"TOKEN "<<t.token_id<<std::endl;tokens++;
         }
         if(t.rst_n && previous!=t.progress){

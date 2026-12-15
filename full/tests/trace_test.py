@@ -5,7 +5,7 @@ import unittest
 
 import numpy as np
 from compare_traces import differences, read, reports
-from traces import finish
+from traces import compressed_size, finish
 
 
 class TraceTest(unittest.TestCase):
@@ -20,8 +20,11 @@ class TraceTest(unittest.TestCase):
         np.array([len(prompt),2,32,*prompt],'<u4').tofile(folder/'prompt.bin')
         (folder/'tokens.log').write_text(''.join(f'TOKEN {i}\n' for i in tokens))
         if source!='gpu':
+            (folder/'prefix.bin').write_bytes(bytes(compressed_size(len(prompt)+len(tokens)-1)))
+            checks = ''.join(f'KV_CHECK window_crossed=0 sparse_replay=0 index={i} '
+                             f'positions={len(prompt)+i} logits=64\n' for i in range(len(tokens)))
             (folder/'axi.log').write_text(
-                f'AXI cycles=100 reads=6 writes=9 tokens={len(tokens)} halted=1 status={status} trap=0\n')
+                checks+f'AXI cycles=100 reads=6 writes=9 tokens={len(tokens)} halted=1 status={status} trap=0\n')
         logits = np.zeros((len(tokens),64),'<f4')
         for j,k in enumerate(tokens):
             logits[j,k] = 1.
@@ -63,6 +66,33 @@ class TraceTest(unittest.TestCase):
         for source,tokens,status in [('gpu',(3,),0),('rtl-serial',(1,3),0),('rtl-tiled',(3,4),771)]:
             with self.subTest(source=source), self.assertRaises(ValueError):
                 finish(self.write(source,tokens,status=status),source)
+
+    def test_decode_record(self):
+        serial = finish(self.write('rtl-serial'),'rtl-serial')
+        path = self.write('rtl-tiled')
+        kv = path/'prefix.bin'
+        data = kv.read_bytes()
+        kv.write_bytes(data[:-512])
+        with self.assertRaisesRegex(ValueError,'prefix size'):
+            finish(path,'rtl-tiled')
+        kv.write_bytes(data[:-512]+b'X'+data[-511:])
+        tiled = finish(path,'rtl-tiled')
+        with self.assertRaisesRegex(ValueError,'compressed KV'):
+            list(reports(serial,tiled,True))
+        kv.write_bytes(data)
+        with self.assertRaisesRegex(ValueError,'trace files changed'):
+            read(path)
+
+    def test_coverage_receipt(self):
+        path = self.write('rtl-serial')
+        log = path/'axi.log'
+        first,second,summary = log.read_text().splitlines(keepends=True)
+        for damaged in (first+summary,first+first+summary,second+first+summary,
+                        first+second.replace('logits=64','logits=63')+summary):
+            log.write_text(damaged)
+            with self.assertRaisesRegex(ValueError,'coverage record'):
+                finish(path,'rtl-serial')
+            self.assertFalse((path/'trace.json').exists())
 
     def test_invalid_data(self):
         for source,filename,value in [('gpu','logits.f32',float('nan')),
