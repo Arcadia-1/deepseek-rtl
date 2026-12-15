@@ -32,10 +32,12 @@ static int halt_test(){
 #else
     constexpr bool tile=false;
 #endif
+    enum DelayedRead { Immediate, DotLine, ValueLine, InputLine, GainLow, GainHigh };
     struct Case {
         uint32_t instruction, status;
         bool report=false;
         uint32_t setup=0x13, setup2=0x13;
+        DelayedRead stall=Immediate;
     };
     std::vector<Case> cases = {
 #ifdef DS_STACK_TEST
@@ -54,9 +56,6 @@ static int halt_test(){
         {0x000601b7,0x123}, // poisoned value after restart, no writeback
         {0x000201b7,0x303}, // DECERR on the last dot line
         {0x000201b7,0x123}, // dirty final high word after soft clear
-        {0x000211b7,0x123}, // overflow while a later operand read is outstanding
-        {0x000211b7,0x303}, // the outstanding read itself returns DECERR
-        {0x000201b7,0},     // same program, clean restart and exact result
         {store(45),0x123},  // zero-size ordered dot
         {store(44),0x123},  // zero-size residual transform
         {store(40),0x121},  // projection without descriptors
@@ -78,6 +77,18 @@ static int halt_test(){
         // Start H=F=32, then try to start again before providing X.
         {store(9,3),access_fault,false,0x10100193,store(9,3)}
     };
+#ifdef DS_PREFILL_TEST
+    // In each pair the same failing column retires while the next read
+    // waits for data. Only the eventual response code changes.
+    for(auto status:{0x123u,0x303u}){
+        cases.push_back({0x000201b7,status,false,0x13,0x13,DotLine});
+        cases.push_back({0x000a01b7,status,false,0x13,0x13,ValueLine});
+        cases.push_back({0x810001b7,status,false,0x400001b7,store(41,3),InputLine});
+        for(auto half:{GainLow,GainHigh})
+            cases.push_back({0x810001b7,status,false,0x3f8001b7,store(41,3),half});
+    }
+    cases.push_back({0x000201b7,0}); // clean restart and exact square after soft clear
+#endif
     // Exercise every illegal direction and both partial store widths.
     // This pin-level oracle is independent of the RTL package decoder.
     for(unsigned p=0;p<64;p++){
@@ -124,11 +135,12 @@ static int halt_test(){
             test.setup,test.setup2,test.instruction,
             test.report ? store(2,3) : 0x00202023u,store(1,2),0x0000006f,0x00000013,0x00000013
         };
-        const bool collide=test.instruction==0x000211b7;
-        const bool dot=collide || test.instruction==0x000201b7;
+        const bool dot=test.instruction==0x000201b7;
+        const bool stalled_gain=test.stall==GainLow || test.stall==GainHigh;
         const bool bad_norm=test.instruction==0x100601b7;
         const bool late_overflow=test.instruction==0x100a01b7;
-        const bool values=test.instruction==0x000601b7 || bad_norm || late_overflow;
+        const bool values=test.instruction==0x000601b7 || bad_norm || late_overflow ||
+                          test.stall==ValueLine;
         const uint32_t scale[]={
             code[0],code[1],code[2],code[3],
             test.setup,test.setup2,
@@ -168,7 +180,7 @@ static int halt_test(){
         };
         const auto *program=rms?scale:stack?restart:dot?square:values?weighted:code;
         unsigned extent=rms?sizeof scale:stack?sizeof restart:dot?sizeof square:values?sizeof weighted:sizeof code;
-        const unsigned slots=late_overflow?2:1;
+        const unsigned slots=(late_overflow || test.stall==ValueLine)?2:1;
         unsigned lines=0,descriptors=0,gain_lines=0,delay=0;
         int quiet=0;
         for(int i=0;i<20000 && quiet<256;i++){
@@ -193,7 +205,9 @@ static int halt_test(){
             if(read && t.m_axi_arprot!=((operand || list || gain || address==0) ? 0 : 4))
                 throw std::runtime_error("instruction or data read hint");
             if(delay && (read || t.m_axi_rvalid || !t.m_axi_rready || t.halted || t.fault_irq))
-                throw std::runtime_error("abandoned outstanding dot read");
+                throw std::runtime_error("abandoned outstanding DMA read");
+            if(test.stall!=Immediate && t.m_axi_rvalid && (t.halted || t.fault_irq))
+                throw std::runtime_error("halted before accepting the delayed response");
             tick();
             if(consumed)t.m_axi_rvalid=t.m_axi_rresp=0;
             if(delay && --delay==0){
@@ -205,11 +219,16 @@ static int halt_test(){
                     throw std::runtime_error("bad split gain read");
                 gain_lines++;
                 t.m_axi_rdata=0x3f803f803f803f80ULL;
-                if(gain_lines==16){
+                if(stalled_gain){
+                    // Offset 2 places the second gain at byte 4. Multiply
+                    // the maximal finite input by two, then stall group 2.
+                    if(gain_lines==1)t.m_axi_rdata=0x3f8040003f803f80ULL;
+                    if(gain_lines==(test.stall==GainLow?3u:4u))delay=32;
+                }else if(gain_lines==16){
                     if(test.status==0x303)t.m_axi_rresp=3;
                     else t.m_axi_rdata=0x3f803f803f807fc0ULL;
                 }
-                t.m_axi_rvalid=1;
+                t.m_axi_rvalid=delay==0;
             }else if(read && list){
                 if(bad_norm)throw std::runtime_error("read list with invalid denominator");
                 if(address!=0x30000+8*descriptors || lines!=16*descriptors)
@@ -222,13 +241,17 @@ static int halt_test(){
                     throw std::runtime_error("unexpected operand line");
                 lines++;
                 t.m_axi_rdata=0x400000003f800000ULL;
-                if(!rms && lines==16 && test.status==0x303)t.m_axi_rresp=3;
-                if(collide){
-                    // Square a maximal finite BF16 in the upper lane.
-                    // Withhold the next line beyond its retirement.
+                if(test.stall==DotLine || test.stall==InputLine){
                     if(lines==1)t.m_axi_rdata=0x7f7f00003f800000ULL;
                     else if(lines==2)delay=32;
-                    else throw std::runtime_error("extra read after dot overflow");
+                    else throw std::runtime_error("extra line after multiply overflow");
+                }else if(test.stall==ValueLine){
+                    if(lines==1 || lines==17)t.m_axi_rdata=0x7f7f00003f800000ULL;
+                    if(lines==18)delay=32;
+                }else if(stalled_gain){
+                    if(lines==1)t.m_axi_rdata=0x7f7f00003f800000ULL;
+                }else if(!rms && lines==16 && test.status==0x303){
+                    t.m_axi_rresp=3;
                 }else if(late_overflow){
                     if(lines==16)t.m_axi_rdata=0x7b0000003f800000ULL;
                     if(lines==32)t.m_axi_rdata=0x7f7f00003f800000ULL;
@@ -244,10 +267,14 @@ static int halt_test(){
                 t.m_axi_rvalid=1;
             }
         }
-        if(rms && (lines!=(missing_factor?0u:16u) ||
-                   gain_lines!=(missing_factor?0u:test.status==0x301?14u:16u)))
+        const unsigned expected_gains=missing_factor || test.stall==InputLine ? 0 :
+            stalled_gain ? (test.stall==GainLow && test.status==0x303 ? 3 : 4) :
+            test.status==0x301 ? 14 : 16;
+        if(rms && (lines!=(missing_factor?0u:test.stall==InputLine?2u:16u) ||
+                   gain_lines!=expected_gains))
             throw std::runtime_error("RMS traffic before halt");
-        if((dot || (values && !bad_norm)) && lines!=(collide ? 2u : 16*slots))
+        if((dot || (values && !bad_norm)) &&
+           lines!=(test.stall==DotLine?2u:test.stall==ValueLine?18u:16*slots))
             throw std::runtime_error("incomplete operand traffic");
         if(quiet!=256 || delay || t.m_axi_rvalid)throw std::runtime_error("halt or drain timeout");
         t.fault_clear=1;tick();t.fault_clear=0;tick();
@@ -261,7 +288,7 @@ static int halt_test(){
             std::ostringstream detail;
             detail<<e.what()<<std::hex<<" (instruction 0x"<<test.instruction
                   <<", expected 0x"<<test.status<<", status 0x"<<t.status
-                  <<", progress 0x"<<t.progress<<")";
+                  <<", progress 0x"<<t.progress<<", delayed read "<<test.stall<<")";
             throw std::runtime_error(detail.str());
         }
     }

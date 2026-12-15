@@ -55,7 +55,7 @@ struct Bench {
     }
     void check_bad(){
         for(int i=0;i<10;i++){
-            require(!t.ram_valid && !t.gain_valid,"invalid descriptor issued traffic");
+            require(!t.ram_valid && !t.gain_valid && !t.sum_we,"traffic or write after fault");
             tick();
         }
         require(t.busy && t.fault,"missing sticky fault");
@@ -376,6 +376,59 @@ struct Bench {
     void scale_setup(unsigned n,uint64_t base,unsigned x,uint32_t factor){
         reg(1,factor);reg(2,uint32_t(base));reg(3,x);reg(4,scale_cmd(n,base));
     }
+    enum Pass { ValueSum, RmsInput, RmsGain };
+    void overlapping_fault(Pass pass,int delay){
+        reset();
+        sum_writes=sum_reads=0;
+        const bool gain=pass==RmsGain;
+        const unsigned src=pass==ValueSum?r-4:v;
+        // Column 0 succeeds. Column 1 overflows on addition, on the
+        // first multiply, or only when the gain result narrows to BF16.
+        if(pass==ValueSum)launch_values(32,2);
+        else scale_setup(32,gain_base,v,gain?0x3f806000u:bits(2.f));
+        unsigned descriptors=0;
+        const unsigned prior=pass==RmsInput?0:32;
+        for(unsigned i=0;sum_writes<prior+1;i++){
+            require(i<256 && t.busy && !t.fault && !t.ram_strb,"missing leading retirement");
+            t.ram_ready=t.gain_ready=0;
+            if(t.ram_valid){
+                if(pass==ValueSum && t.ram_addr==list+8*descriptors){
+                    t.ram_rdata=0x3f80000000000000ULL|src;
+                    descriptors++;
+                    t.ram_ready=1;
+                }else{
+                    t.ram_rdata=t.ram_addr==src?0x7f7f00003f800000ULL:0;
+                    t.ram_ready=gain || (pass==ValueSum && descriptors==1) || t.ram_addr==src;
+                }
+            }
+            if(t.gain_valid){
+                t.gain_data=0x3f803f803f803f80ULL;
+                t.gain_ready=t.gain_addr==gain_base;
+            }
+            tick();
+        }
+        // Consecutive issues put the fault on this edge. Also acknowledge
+        // the unrelated port during the stall to catch a wrong drain mux.
+        auto pending=[&](){
+            require(t.busy && !t.fault && !t.ram_strb && !t.sum_we &&
+                    (gain ? t.gain_valid && !t.ram_valid && t.gain_addr==gain_base+8 :
+                            t.ram_valid && !t.gain_valid && t.ram_addr==src+8),
+                    "lost read or committed another result on arithmetic failure");
+        };
+        t.ram_ready=gain;
+        t.gain_ready=!gain;
+        for(int i=0;i<(delay<0?32:delay);i++){
+            pending();
+            tick();
+        }
+        pending();
+        if(delay<0){reset();return;}
+        t.ram_ready=!gain;
+        t.gain_ready=gain;
+        tick();
+        require(t.fault && sum_writes==prior+1,"missed fault or repeated read after ACK");
+        check_bad();
+    }
     enum Mode { Normal, Dirty, BadX, BadGain, FirstOverflow, SecondOverflow, NarrowOverflow, Interrupt };
     void scale(unsigned n,unsigned x,uint64_t base,bool stall,Mode mode=Normal){
         std::fill(mem.begin(),mem.end(),0x7fc0ffffu);
@@ -456,6 +509,8 @@ struct Bench {
         if(!stall)require(cycles<=n*4+n/4+32,"RMS throughput");
     }
     void scale_tests(){
+        for(auto pass:{ValueSum,RmsInput,RmsGain})
+            for(int delay:{0,32,-1})overlapping_fault(pass,delay);
         reset();
         partial.fill(0x7fc00000);
         for(unsigned n=32;n<=512;n+=32){
@@ -563,6 +618,7 @@ int main(){
     for(int i=0;i<7;i++)b.tick();
     b.reset();b.run(64,true);
     b.dot_tests();b.value_tests();b.scale_tests();b.t.final();
+    std::cout<<"PASS value and RMS read drain on faults, coincident ACK, delayed ACK and reset\n";
     std::cout<<"PASS RMS scale 32..512, FP32 products, BF16 writeback, stalls, faults and reset\n";
     std::cout<<"PASS attention value DMA, 1..640 slots, raw and normalized, late overflow, stalls and recovery\n";
     std::cout<<"PASS ordered BF16 dots 32..20480, seven-cycle issue, line reuse, alias, stalled overflow and reset\n";
