@@ -105,7 +105,7 @@ module ds_projection_dma (
                      !programmed[{1'b1,load_id}] || |collisions ||
                      src[load_id] < 65536 || dst[load_id] < 65536 ||
                      |src[load_id][1:0] || |dst[load_id][1:0] ||
-                     end_src > 33'h04000000 || end_dst > 33'h04000000;
+                     end_src > ds_pkg::DmaRamEnd || end_dst > ds_pkg::DmaRamEnd;
     wire divergence = |(mask & (requests ^ {4{master_request}})) ||
                       |(mask & (valids ^ {4{master_valid}})) || (running & mask) != mask;
     always_ff @(posedge clk) begin

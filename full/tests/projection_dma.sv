@@ -127,12 +127,15 @@ module projection_test;
                 configure=1; slot=i; arg=source(i);
                 if (bad==1) arg=arg+1;
                 if (bad==2) arg='h3fffffc;
+                if (bad==10) arg='h3dfff84; // K=32, crosses stack by one word
                 @(negedge clk);
                 slot=i+4; arg=dest(bad==3 ? 0 : i);
                 if (bad==4 && i==n-1) configure=0;
                 // One-word overlap between the last two active outputs.
                 if (bad==8 && i==3) arg=dest(2)+4;
                 if (bad==9 && i==3) arg=dest(2)-4;
+                if (bad==11) arg='h3dffffc; // two rows, final word in stack
+                if (bad==12) arg='h3ffe000; // private stack window
                 @(negedge clk);
             end
             configure=0; launch=1; arg=bad==5 ? 4 : n-1;
@@ -168,7 +171,7 @@ module projection_test;
         run_case(2,5120,2);
         run_case(1,6144,2);
         run_case(1,8160,2);
-        for (integer bad=1;bad<=9;bad=bad+1) begin
+        for (integer bad=1;bad<=12;bad=bad+1) begin
             reset();
             issue(bad>=8 ? 4 : 2,bad==6 ? 8224 : 32,bad==7 ? 0 : bad>=8 ? 2 : 1,bad);
             repeat(8) @(negedge clk);

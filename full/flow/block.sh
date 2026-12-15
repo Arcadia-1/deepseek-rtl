@@ -45,10 +45,11 @@ add_memory_block() {
 report_flag=
 if [ "$mode" = logic-only ]; then
     echo 'LOGIC ONLY: SRAM and register-file arcs excluded. No macro qualification.'
-    sources="full/rtl/ds_dense.sv full/rtl/ds_axi_stream.sv full/rtl/ds_wide_dma.sv full/rtl/ds_cpu_cache.sv"
+    sources="full/rtl/ds_dense.sv full/rtl/ds_axi_stream.sv full/rtl/ds_wide_dma.sv full/rtl/ds_cpu_cache.sv full/rtl/ds_stack_ram.sv"
     report_flag=--logic-only
 else
     add_memory_block ds_axi_stream "${DS_STREAM_MACROS:-}" ds_sram_dp DS_STREAM_MACROS
+    add_memory_block ds_stack_ram "${DS_STACK_MACROS:-}" ds_sram_sp DS_STACK_MACROS
     add_memory_block ds_dense "${DS_DENSE_MACROS:-}" ds_sram_sp DS_DENSE_MACROS
 fi
 for src in $sources; do
@@ -69,16 +70,16 @@ for src in $sources; do
         "
         "${PYTHON:-python3}" full/flow/cut_memory.py "$d" "$top"
         config="read_json $d/$top.cut.json"
-    elif [ "$top" = ds_dense ] || [ "$top" = ds_axi_stream ]; then
+    elif [ "$top" = ds_dense ] || [ "$top" = ds_axi_stream ] || [ "$top" = ds_stack_ram ]; then
         mem=$d/$top-mem.sv
         prep="read_liberty -lib -ignore_miss_func $d/$top-mem-tt.lib"
         memstat="-liberty $d/$top-mem-tt.lib"
         if [ "$top" = ds_dense ]; then
             config="chparam -set Lanes 32 ds_dense"
         else
-            # The stream logic has no other inferred array. Reject a
-            # behavioral backlog before the mapper can expand its bits.
-            config="hierarchy -check -top ds_axi_stream; proc; select -assert-none */m:*"
+            # Neither the stack nor the stream controller has another array.
+            # Refuse behavioral memories before they can expand into flops.
+            config="hierarchy -check -top $top; proc; select -assert-none */m:*"
         fi
     fi
     if [ "$top" = ds_residual_dma ]; then

@@ -75,6 +75,8 @@ build/venv/bin/python deploy/run.py burst --root /data/ds1214 --prompt 'Explain 
 
 Use `axi` for the compact AXI-Lite port or `rtl` for the logical core memory interface. Both AXI simulators read `axi.txt` and `map.cfg`. The core simulator reads `memory.txt`. Add `--prepare` to download missing raw files. The RTL accepts one text sequence, H = 5,120, F = 2,304, vocabulary 129,280, greedy decoding and EOS ID 1. Prompt plus generation must fit 1,048,576 positions. Vision, tool execution and DSpark are outside the RTL.
 
+For the experimental [private stack](hardware.md#private-cpu-stack), use `deploy/run.py burst --prefill --stack` with the same root, prompt and generation settings on the large worker. This selects `build/stack/Vds_soc_burst` and the unmodified tiled ELF. Existing external-stack invocations are unchanged. Run the [paired BOS and reduced tests](../docs/throughput.md#private-stack-experiment) before full-checkpoint deployment.
+
 The five matrix categories in [traffic.py](deploy/traffic.py) require about 12.21 GB of payload per step before scales, gate reads, Engram, sparse indexing, scalar work and prefill. The burst dense path takes up to 32 FP8, 16 BF16 or 8 FP32 weights per clock. The burst MoE engine accepts 64 routed or 32 shared elements per clock at the official widths. The compact control keeps eight lanes. See [bandwidth limits and scaling](../docs/throughput.md). Peak interface capacity does not establish sustained performance. See [full-checkpoint validation](https://github.com/Arcadia-1/deepseek-rtl/issues/12).
 
 ## Official GPU reference

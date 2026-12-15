@@ -44,21 +44,29 @@ def inventory(modules, kind, path):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--prefill', action='store_true')
-    prefill = parser.parse_args().prefill
-    prefix = 'prefill-' if prefill else ''
+    parser.add_argument('--stack', action='store_true', help='audit the tiled top with private stack SRAM')
+    args = parser.parse_args()
+    prefill = args.prefill or args.stack
+    prefix = 'stack-' if args.stack else 'prefill-' if prefill else ''
     modules = json.loads((BUILD/(prefix+'hierarchy.json')).read_text())['modules']
     top = 'ds_soc_burst'
     rows = list(inventory(modules, top, top))
     if sum(row['wrapper'] == 'ds_rom' for row in rows) != 2:
         raise ValueError('expected both coefficient tables')
     macros = [r for r in rows if r['wrapper'].startswith('ds_sram_')]
-    if len(macros)!=(27 if prefill else 12) or 2*sum(r['ports']=='1RW' for r in macros)<=len(macros):
-        raise ValueError('unexpected SRAM count, expected 12 baseline or 27 prefill, predominantly 1RW')
+    count = 28 if args.stack else 27 if prefill else 12
+    if len(macros)!=count or 2*sum(r['ports']=='1RW' for r in macros)<=len(macros):
+        raise ValueError(f'unexpected SRAM count, expected {count}, predominantly 1RW')
     banks = [r for r in macros if r['instance'].endswith('.vector_bank') and '.dense.' in r['instance']]
     if len(banks)!=4 or any((r['depth'],r['width'],r['write_granularity'])!=(1024,128,16) for r in banks):
         raise ValueError('expected four masked vector banks')
     with Path(__file__).with_name('memories.csv').open() as manifest:
         expected = list(csv.DictReader(manifest))
+    if args.stack:
+        expected.append(dict(instance=f'{top}.core.private_stack.ram.words',
+                             wrapper='ds_sram_sp', depth='2048', width='32', bits='65536',
+                             ports='1RW', write_granularity='8', read_clocks='1',
+                             init_file='', file_sha256=''))
     if prefill:
         # A shared ping-pong activation quantizer feeds every slot.
         expected.append(dict(instance=f'{top}.core.prefill.controller.quantizer.samples',

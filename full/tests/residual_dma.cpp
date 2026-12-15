@@ -123,10 +123,24 @@ struct Bench {
         for(auto n:{0u,1u,33u,20512u,0x10020u,0x80000020u}){
             reset();launch_dot(r,v,n);check_bad();
         }
-        for(auto p:{0xfffcu,0x10001u,0x3ffff84u,0xffffff80u}){
+        for(auto p:{0xfffcu,0x10001u,0x3dfff84u,0x3ffe000u,0x3ffff84u,0xffffff80u}){
             reset();launch_dot(p,v,32);check_bad();
             reset();launch_dot(r,p,32);check_bad();
         }
+        // Exact exclusive end remains legal. Use one constant 64-bit line
+        // as the responder for every read at the top of the work region.
+        reset();launch_dot(0x03dfff80,0x03dfff80,32);
+        t.ram_ready=1;t.ram_rdata=0x3f8000003f800000ULL;
+        unsigned lines=0;
+        for(unsigned i=0;t.busy && i<1000;i++){
+            require(!t.fault && !t.ram_strb,"rejected exact work limit");
+            if(t.ram_valid){
+                require(t.ram_addr==0x03dfff80+8*lines,"work limit line address");
+                lines++;
+            }
+            tick();
+        }
+        require(!t.busy && lines==16 && t.dot_result==bits(32.0f),"exact dot limit");
         reset();reg(2,r);reg(5,32);check_bad();
         reset();reg(3,v);reg(5,32);check_bad();
         reset();reg(1,0);launch_dot(r,v,32);check_bad();
@@ -222,6 +236,8 @@ int main(){
     for(auto addr:{0x1000u,0x10001u,0x3fffffcu,0xffffff80u,Bench::v-4}){
         b.reset();b.setup(32,0,addr);b.check_bad();
     }
+    b.reset();b.setup(32,0,0x3dffe04u);b.check_bad(); // four streams cross the stack
+    b.reset();b.setup(32,0,Bench::r,0x3dfff84u);b.check_bad();
     b.reset();b.setup(32,0x10000);b.check_bad();
     b.reset();b.reg(1,0,false);b.check_bad();
     b.reset();b.reg(1,0x7fc00000);b.check_bad();

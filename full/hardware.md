@@ -61,9 +61,23 @@ The burst top exposes `ProbeStores=0` as an experimental control for measuring t
 
 The burst [eight-entry write queue](rtl/ds_store_queue.sv) captures translated addresses and byte masks. Cache hits can complete while older writes drain. A cache miss waits for all queued stores, including any partial update, to complete. MMIO, bank changes, scalar weights, DMA launches, token transfer, progress and clean halt are fences. A bus error stops the core. Posted writes have imprecise error attribution. A stopped core issues no new requests, the AXI bridge drains presented channels, and reset drops unissued entries. Reinitialize RAM after a fault. The CPU owns work RAM except during an optional projection or residual DMA transfer.
 
+## Private CPU stack
+
+`StackRam=1` on [ds_soc_burst](rtl/ds_soc_burst.sv) uses a [2,048-word stack SRAM](rtl/ds_stack_ram.sv) in the top 8 KiB of the existing linker reservation. The default is zero. Both configurations use the same stack pointer and firmware. The upper limit of each range below is exclusive.
+
+| Physical range | Owner and access |
+|---|---|
+| [0x00010000, 0x03E00000) | Code and static data. Projection, residual and dot commands must keep every byte inside this range. Firmware must protect code and constants. |
+| [0x03E00000, 0x03FFE000) | CPU stack space for deeper frames, with ordinary cache and posted writes |
+| [0x03FFE000, 0x04000000) | CPU stack SRAM when enabled. Bypass both cache and write queue. No external read or write. |
+
+Decode the physical address after the bank translation. Bank zero can access the same local words via the aperture. A nonzero bank with the same low bits reaches a separate physical address. Local stores use four byte enables and take priority over speculative reads. A matching look-ahead allows the CPU to consume a load on its request cycle. Missing or incorrect hints require a synchronous read. Older external stores can drain concurrently. MMIO, DMA launches and completion still require a drained external queue.
+
+Hard and soft reset invalidate probes and restart a 2,048-cycle zero sweep in parallel with the cache sweep. Block local access until every word is initialized. The loader must never place data in private stack RAM. External RAM dumps omit this range when enabled. DMA bounds enforce the entire 2 MiB stack reservation in both configurations, including the external portion. A descriptor ending exactly at 0x03E00000 is valid if all other constraints hold.
+
 ## Causal projection DMA
 
-Enable `Prefill=1` on the burst top with 64-bit cache lines. Register 40 reads the capacity (four, or zero if absent). Firmware checks this before starting. Program weight and scale bases 0 and 1, K in register 6, FP8 and rows in register 7, then write per-position source pointers to registers 32–35 and destination pointers to 36–39. Write the number of active positions minus one to register 40. Descriptors are consumed once. Use only full-word stores, K in 32..8192 divisible by 32, nonzero rows, and four-byte aligned buffers wholly within [0x10000, 0x4000000). Active destinations must be disjoint. Firmware owns these buffers and keeps code and stack out of the destination ranges. All sources are captured before any writeback. Each input is a finite, unquantized BF16 value in the upper half of a 32-bit word with zero low bits. Ignore an unused adjacent word when the buffer starts or ends halfway through a line. Each result is rounded from FP32 to BF16 with ties to even and stored in the upper half of a zero-padded word.
+Enable `Prefill=1` on the burst top with 64-bit cache lines. Register 40 reads the capacity (four, or zero if absent). Firmware checks this before starting. Program weight and scale bases 0 and 1, K in register 6, FP8 and rows in register 7, then write per-position source pointers to registers 32–35 and destination pointers to 36–39. Write the number of active positions minus one to register 40. Descriptors are consumed once. Use only full-word stores, K in 32..8192 divisible by 32, nonzero rows, and four-byte aligned buffers wholly within [0x10000, 0x03E00000). Active destinations must be disjoint. Firmware owns these buffers and keeps code and stack out of the destination ranges. All sources are captured before any writeback. Each input is a finite, unquantized BF16 value in the upper half of a 32-bit word with zero low bits. Ignore an unused adjacent word when the buffer starts or ends halfway through a line. Each result is rounded from FP32 to BF16 with ties to even and stored in the upper half of a zero-padded word.
 
 The [activation quantizer](rtl/ds_fp8_block.sv) alternates between two groups of 32 entries in one 64 × 16 synchronous register file. For each group set `s = 2^ceil(log2(max(1e-4, max(abs(x))) / 448))`. Round `x/s` to E4M3FN with ties to even, including subnormal codes, and reconstruct the BF16 product with `s`. Canonicalize both signs of zero to positive zero. The exponent and fraction comparisons implement the scale without division or a logarithm unit. A slot holds ownership of its vector bank until its last reconstructed value has been written.
 
@@ -80,7 +94,7 @@ The `Prefill=1` burst configuration shares its RAM ownership and cache invalidat
 | 43 | Base address of H elements for the collapse output or expansion input |
 | 44 | Launch with H in bits 15–0, expansion in bit 16 and all other bits zero |
 
-Use disjoint word-aligned buffers wholly within [0x10000, 0x4000000). Each element holds BF16 in its high half with the low half clear. H must be a multiple of 32 from 32 through 5,120. The CPU drains older stores before launch, waits for the last write response and invalidates each written cache row. A successful command consumes the two pointers and the coefficient list.
+Use disjoint word-aligned buffers wholly within [0x10000, 0x03E00000). Each element holds BF16 in its high half with the low half clear. H must be a multiple of 32 from 32 through 5,120. The CPU drains older stores before launch, waits for the last write response and invalidates each written cache row. A successful command consumes the two pointers and the coefficient list.
 
 For each column, collapse starts from positive zero and adds the four weighted residuals in stream order. Expansion seeds four accumulators with the corresponding post coefficient times the sublayer output. Each old residual then contributes to all four outputs before the first in-place write. The [pipeline](rtl/ds_mix_mac.sv) uses a 24 × 8 significand multiply, separate binary32 rounding of product and sum, gradual underflow, and ties to even. Round each final sum to BF16 once. Nonfinite data, nonzero padding, arithmetic overflow, malformed commands and out-of-range spans stop the core with 0x123. Restore working RAM before retrying because earlier columns can already have committed.
 
@@ -88,7 +102,7 @@ For each column, collapse starts from positive zero and adds the four weighted r
 
 The same controller supports a read-only command on `Prefill=1`. The tiled firmware checks register 46 for a capacity of 20,480 elements and stops with 0x125 if unavailable. The hardware returns zero capacity when absent.
 
-1. Write two word-aligned byte addresses to registers 42 and 43. Do not submit coefficients. Both spans must fit in [0x10000, 0x4000000). They may overlap.
+1. Write two word-aligned byte addresses to registers 42 and 43. Do not submit coefficients. Both spans must fit in [0x10000, 0x03E00000). They may overlap.
 2. Write the element count to register 45, a full word between 32 and 20,480 inclusive and divisible by 32. The doorbell drains older stores and consumes both pointers. The CPU waits while the DMA owns RAM.
 3. Read the binary32 result from register 45. The result is valid after completion and resets to zero on reset. A failed transaction halts the SoC. Reset before retrying.
 

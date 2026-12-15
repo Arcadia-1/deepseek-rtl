@@ -129,7 +129,8 @@ def rtl(args,raw):
     is_axi=args.action in ('axi','burst')
     binary='build/axi/Vds_soc_axi' if is_axi else 'build/obj/Vds_soc'
     if args.action=='burst':
-        binary='build/prefill/Vds_soc_burst' if args.prefill else 'build/burst/Vds_soc_burst'
+        top='stack' if args.stack else 'prefill' if args.prefill else 'burst'
+        binary=f'build/{top}/Vds_soc_burst'
     firmware='build/prefill.elf' if args.prefill else 'build/release.elf'
     build=['make','PYTHON='+sys.executable,firmware]
     run(build+([] if args.action=='image' else [binary]))
@@ -165,7 +166,9 @@ def main():
     parser.add_argument('--prepare',action='store_true',help='fetch missing raw weights, convert for GPU if needed')
     parser.add_argument('--plan',action='store_true',help='only print GPU command')
     parser.add_argument('--prefill',action='store_true',help='four-position firmware for Prefill=1 burst hardware')
+    parser.add_argument('--stack',action='store_true',help='experimental private stack on the prefill burst top')
     a=parser.parse_args()
+    if a.stack and (a.action!='burst' or not a.prefill):parser.error('--stack requires burst --prefill')
     if a.prefill and a.action not in ('burst','image'):parser.error('--prefill requires burst or image')
     root=a.root.expanduser().resolve();raw=root/'raw';tp=root/f'tp{a.mp}'
     if a.plan and a.action!='gpu':parser.error('--plan is GPU only')

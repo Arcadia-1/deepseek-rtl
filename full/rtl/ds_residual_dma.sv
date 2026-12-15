@@ -33,9 +33,9 @@ module ds_residual_dma (
     wire [32:0] vector_end = {1'b0,vector_ptr}+{15'd0,stride};
     wire [32:0] dot_end = {1'b0,streams}+{15'd0,stride};
     wire bad_pointers = programmed!=3 || streams<32'h10000 || vector_ptr<32'h10000 ||
-                        |streams[1:0] || |vector_ptr[1:0] || vector_end>33'h04000000;
+                        |streams[1:0] || |vector_ptr[1:0] || vector_end>ds_pkg::DmaRamEnd;
     wire malformed = bad_pointers || count!=(expand ? 20 : 4) ||
-                     streams_end>33'h04000000 ||
+                     streams_end>ds_pkg::DmaRamEnd ||
                      ({1'b0,streams}<vector_end && {1'b0,vector_ptr}<streams_end);
     wire [31:0] word_in = cursor[2] ? ram_rdata[63:32] : ram_rdata[31:0];
     // Each operand consumes a line independently. Never inspect padding
@@ -106,7 +106,7 @@ module ds_residual_dma (
                     endcase
                 end
                 DotCheck: begin
-                    if (bad_pointers || count!=0 || dot_end>33'h04000000) state <= Failed;
+                    if (bad_pointers || count!=0 || dot_end>ds_pkg::DmaRamEnd) state <= Failed;
                     else begin
                         programmed <= 0;
                         same_vector <= streams==vector_ptr;

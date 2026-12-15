@@ -147,9 +147,12 @@ build/dense-wide/Vds_dense: $(MEM) rtl/ds_dense.sv tests/dense.cpp | build
 	verilator -Wall --cc --exe --build -j 4 -O3 --top-module ds_dense -GLanes=32 -CFLAGS -DDS_WIDE -Mdir build/dense-wide $(MEM) rtl/ds_dense.sv "$(CURDIR)/tests/dense.cpp" >build/dense-wide-cc.log 2>&1 || { tail -40 build/dense-wide-cc.log; exit 1; }
 dense-wide-test: build/dense-wide/Vds_dense
 	$<
-.PHONY: timing-250 timing-dense timing-stream
+.PHONY: timing-250 timing-dense timing-stream timing-stack
 timing-250 timing-500: ics55
-	$(PYTHON) flow/timing.py $(if $(DS_DENSE_MACROS),--dense) $(if $(DS_STREAM_MACROS),--stream) --require $(@:timing-%=%)
+	$(PYTHON) flow/timing.py $(if $(DS_DENSE_MACROS),--dense) $(if $(DS_STREAM_MACROS),--stream) $(if $(DS_STACK_MACROS),--stack) --require $(@:timing-%=%)
+timing-stack:
+	@test -n "$(DS_STACK_MACROS)" || { echo "Set DS_STACK_MACROS to the ICsprout55 stack bundle"; exit 1; }
+	$(MAKE) timing-250
 timing-stream:
 	@test -n "$(DS_STREAM_MACROS)" || { echo "Set DS_STREAM_MACROS to the ICsprout55 backlog bundle"; exit 1; }
 	$(MAKE) timing-250
@@ -255,3 +258,34 @@ integrated-real: $(PREFILL) build/residual.elf build/prefill.elf build/prefill-s
 	$(PYTHON) tests/residual_real.py --integrated
 integrated-profile: $(PREFILL) build/residual-profile.elf build/prefill-control-profile.elf build/prefill-profile.elf audit
 	$(PYTHON) tests/residual_real.py --integrated --profile
+
+# Private stack variant uses exactly the same firmware as the prefill top.
+STACK = build/stack/Vds_soc_burst
+$(STACK): $(RTL) $(ROM) sim/axi.cpp sim/layer_trace.hpp tests/halt.hpp | build
+	verilator --cc --exe --build -j 4 -O3 $(SIM_FLAGS) "-GPrefill=1'b1" "-GStackRam=1'b1" -CFLAGS "-DDS_BURST -DDS_PREFILL_TEST -DDS_STACK_TEST" --top-module ds_soc_burst -Mdir build/stack $(RTL) "$(CURDIR)/sim/axi.cpp" >build/stack-cc.log 2>&1 || { tail -40 build/stack-cc.log; exit 1; }
+
+.PHONY: stack-test stack-proof stack-build stack-real stack-profile stack-structural stack-synth
+stack-test: | build
+	verilator -Wall --lint-only --top-module ds_stack_ram ../rtl/ds_sram_sp.sv rtl/ds_stack_ram.sv
+	iverilog -g2012 -s stack_ram_test -o build/stack-test ../rtl/ds_sram_sp.sv rtl/ds_stack_ram.sv tests/stack_ram.sv
+	vvp build/stack-test
+stack-proof: | build
+	yosys -ql build/stack-proof.log tests/stack_contract.ys
+	@test "$$(grep -Fc 'SAT proof finished - no model found: SUCCESS!' build/stack-proof.log)" -eq 1
+	@test "$$(grep -Fc 'SAT solving finished - model found:' build/stack-proof.log)" -eq 1
+stack-build: stack-test stack-proof prefill-build $(STACK)
+	cd .. && full/$(STACK) --halt-test
+	$(PYTHON) tests/stack_soc.py
+stack-real: $(STACK) $(PREFILL) build/prefill.elf build/prefill-symbols.elf audit
+	$(PYTHON) tests/residual_real.py --stack
+stack-profile: $(STACK) $(PREFILL) build/prefill-profile.elf audit
+	$(PYTHON) tests/residual_real.py --stack --profile
+stack-structural: | build
+	sed -e 's/^hierarchy /chparam -set Prefill 1 -set StackRam 1 ds_soc_burst; hierarchy /' -e 's@build/hierarchy.json@build/stack-hierarchy.json@' flow/structural.ys >build/stack.ys
+	cd .. && yosys -ql full/build/stack-structural.log full/build/stack.ys
+	grep 'Found 0 SCCs' build/stack-structural.log
+	$(PYTHON) flow/memory.py --stack
+stack-synth: | build
+	sed -e 's/^hierarchy /chparam -set Prefill 1 -set StackRam 1 ds_soc_burst; hierarchy /' -e 's@build/burst-stat.txt@build/stack-stat.txt@' -e 's@soc_burst_generic.v@soc_stack_generic.v@' burst.ys >build/stack-synth.ys
+	cd .. && yosys -ql full/build/stack-synthesis.log full/build/stack-synth.ys >full/build/stack-errors.log 2>&1 || { tail -24 full/build/stack-errors.log; exit 1; }
+	cat build/stack-stat.txt

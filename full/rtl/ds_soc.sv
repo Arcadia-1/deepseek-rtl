@@ -4,6 +4,7 @@
 // read port, address = {safetensors shard ordinal [7:0], byte offset [39:0]}.
 module ds_soc #(
     parameter bit Prefill = 0,
+    parameter bit StackRam = 0,
     parameter bit Line64 = 0,
     parameter bit ProbeStores = 1,
     parameter integer CacheBits  = ds_pkg::CacheIndexBits,
@@ -88,6 +89,26 @@ module ds_soc #(
     wire stores_empty, cache_valid, cache_ready;
     logic [6:0] bank;
     wire [34:0] physical = cpu_addr[31:28] == 4'h1 ? {bank, cpu_addr[27:0]} : {3'd0, cpu_addr};
+    // [0x03ffe000,0x04000000) is CPU-private when enabled. Decode after
+    // translation so the bank-zero aperture cannot bypass the private copy.
+    localparam logic [34:0] StackBase = 35'h003ffe000;
+    wire stack_select = StackRam && physical[34:13] == StackBase[34:13];
+    wire stack_hint = StackRam && look_addr[31:13] == StackBase[31:13];
+    wire stack_ack;
+    wire [31:0] stack_data;
+    if (StackRam) begin : private_stack
+        ds_stack_ram ram (
+            .clk(clk), .rst_n(rst_n),
+            .look_read(cpu_owns && look_read && stack_hint),
+            .look_index(look_addr[12:2]),
+            .valid(cpu_owns && cpu_valid && stack_select),
+            .index(physical[12:2]), .strb(cpu_strb), .wdata(cpu_wdata),
+            .ready(stack_ack), .rdata(stack_data)
+        );
+    end else begin : external_stack
+        assign stack_ack = 0;
+        assign stack_data = 0;
+    end
     // MMIO (including bank changes, DMA launch, token and stop) is a fence.
     wire io = cpu_owns && stores_empty && cpu_valid && cpu_addr[31:30] == 2'b01;
     wire [5:0] port = cpu_addr[7:2];
@@ -103,10 +124,10 @@ module ds_soc #(
         .rst_n(rst_n),
         .invalidate(tile_busy && tile_valid && ram_ready && (|tile_strb)),
         .invalidate_index(tile_addr[CacheBits+1:2]),
-        .look_read(cpu_owns && look_read),
-        .look_store(cpu_owns && Line64 && ProbeStores && look_write && look_addr[31:30]==0),
+        .look_read(cpu_owns && look_read && !stack_hint),
+        .look_store(cpu_owns && Line64 && ProbeStores && look_write && !stack_hint && look_addr[31:30]==0),
         .look_index(look_addr[CacheBits+1:2]),
-        .cpu_valid(cpu_owns && cpu_valid && cpu_addr[31:30] == 0),
+        .cpu_valid(cpu_owns && cpu_valid && !stack_select && cpu_addr[31:30] == 0),
         .physical_word(physical[34:2]),
         .strb(cpu_strb),
         .wdata(cpu_wdata),
@@ -351,8 +372,8 @@ module ds_soc #(
             default: io_ready = free_bus;
         endcase
     end
-    assign ack = cpu_owns && ((io && io_ready) || scalar_ack || mem_ack);
-    assign cpu_rdata=cpu_addr[31] ? scalar_data : !io ? mem_data :
+    assign ack = cpu_owns && ((io && io_ready) || scalar_ack || (stack_select ? stack_ack : mem_ack));
+    assign cpu_rdata=cpu_addr[31] ? scalar_data : stack_select ? stack_data : !io ? mem_data :
         port==46 ? (HaveTile ? 32'd20480 : 32'd0) :
         port==45 ? dot_result :
         port==41 ? (HaveTile ? 32'd20 : 32'd0) :

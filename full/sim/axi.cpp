@@ -302,6 +302,12 @@ int main(int argc,char **argv)try{
         }
 #endif
         t.eval();
+#ifdef DS_STACK_TEST
+        auto local=[](uint64_t a){return a>=0x03ffe000 && a<0x04000000;};
+        if((t.m_axi_arvalid && local(t.m_axi_araddr)) ||
+           (t.m_axi_awvalid && local(t.m_axi_awaddr)))
+            throw std::runtime_error("private stack address on external AXI");
+#endif
         lite_ar.sample("Lite AR",t.m_axi_arvalid,t.m_axi_arready,t.m_axi_araddr,t.m_axi_arprot);
         lite_aw.sample("Lite AW",t.m_axi_awvalid,t.m_axi_awready,t.m_axi_awaddr,t.m_axi_awprot);
         lite_w.sample("Lite W",t.m_axi_wvalid,t.m_axi_wready,t.m_axi_wdata,t.m_axi_wstrb);

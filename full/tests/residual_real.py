@@ -27,7 +27,7 @@ def run(mode,profile):
         (WORK/f'{tag}-phases.csv').write_bytes((WORK/'phases.csv').read_bytes())
     counts={}
     for row in p.stdout.splitlines():
-        if row.startswith(('AXI cycles=', 'Burst latency=')):
+        if row.startswith(('AXI cycles=', 'Burst latency=', 'LITE ')):
             counts.update((k,int(v)) for k,v in re.findall(r'(\w+)=(\d+)',row))
     data=result.read_bytes()
     if len(data)!=4*(4+6*5120) or any(counts[k]<=0 for k in ('cycles','reads','writes','beats','bursts')):
@@ -42,6 +42,22 @@ def match(reference,candidate):
         raise ValueError(f'first divergent FP32 word {i} in pre, x, y, residual')
     for key in ('beats','bursts'):
         if first[key]!=second[key]:raise ValueError(f'unexpected change in {key}')
+
+def compare_stack(profile):
+    external=run('dot',profile)
+    private=run('stack',profile)
+    match(external,private)
+    a,b=external[1],private[1]
+    for key in ('cycles','reads','writes','rd_stack','wr_stack','rd_work','wr_work','beats','bursts'):
+        print(key,'external',a[key],'private',b[key])
+    if a['writes']-a['wr_stack']!=b['writes']-b['wr_stack']:
+        raise ValueError('stack placement changed writes outside the stack')
+    if not profile:
+        print('Block-0 cycle goal met',b['cycles']<=30000000)
+        print('Block-0 write goal met',b['writes']<=313641)
+        if b['wr_stack']>=a['wr_stack'] or b['cycles']>=a['cycles']:
+            raise ValueError('private stack failed to reduce both stack writes and cycles')
+    print('PASS identical tiled firmware, BOS state and matrix traffic, profile',profile)
 
 def integrated(profile):
     # All three run the same one-position prompt on the same Prefill=1 top.
@@ -64,9 +80,14 @@ def integrated(profile):
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profile',action='store_true')
-    parser.add_argument('--integrated',action='store_true')
+    mode=parser.add_mutually_exclusive_group()
+    mode.add_argument('--integrated',action='store_true')
+    mode.add_argument('--stack',action='store_true')
     args=parser.parse_args()
     profile=args.profile
+    if args.stack:
+        compare_stack(profile)
+        sys.exit(0)
     if args.integrated:
         integrated(profile)
         sys.exit(0)
