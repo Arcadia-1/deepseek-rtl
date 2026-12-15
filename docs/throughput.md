@@ -38,6 +38,31 @@ make -C full prefill-structural prefill-test prefill-synth
 make -C full projection-real
 ```
 
+The [projection test](../full/tests/projection_dma.sv) sums the fixture in exact eighths and rounds to BF16 with ties to even. K need only be a multiple of 32. For the first slot and row at K = 1,280 the expected value is 1,280 (`0x44a00000`). Checks include packed and single-byte scale fetches, row 32, both midpoint parities and slot 3 overlapping slot 2 by one word in either direction.
+
+### Running prefill cases under a worker time limit
+
+Use this split procedure on simhost when the combined `prefill-test` or `prefill-window` would exceed one allocation. Start from `full/` in a clean checkout with the usual worker dependencies. Run each capture as a separate job against the same unchanged build. A timeout leaves progress in the case's `axi.log`. Rerun only that capture with a larger time budget. No checkpoint resume within a single sequence is implemented.
+
+```sh
+make prefill-build
+py=build/venv/bin/python
+"$py" tests/prefill.py --case short --schedule serial
+"$py" tests/prefill.py --case short --schedule tile
+"$py" tests/prefill.py --case tail --schedule serial
+"$py" tests/prefill.py --case tail --schedule tile
+"$py" tests/prefill.py --collect
+
+make prefill-window-build
+"$py" tests/prefill.py --case window --schedule serial
+"$py" tests/prefill.py --case window --schedule tile
+"$py" tests/prefill.py --case window --collect
+```
+
+A completed capture is one schedule only. The first collection requires both schedules for the two- and seven-position prompts and checks common-prefix invariance. The window collection checks the separate 130-position diagnostic. Each collection requires the same Git commit, executable and firmware digests, unchanged artifact hashes and matching fixture data. Keep the corresponding `build/prefill-cases` directories private. A missing or altered completion cannot qualify a pair.
+
+### Quantization during projection
+
 The DMA quantizes each source vector as it loads. This removes software quantization passes over 5,120 normalized input elements shared by Q-A and KV, 1,280 query-rank elements, 32,768 attention-head elements and 8,192 reduced elements per position per layer. The 47,360 elements count source-level rewrites. Actual traffic depends on the cache, queue and RAM interface. Q-A and KV still read the same source twice. Engram and sparse query projections use one DMA slot at a time. RV32 still handles the post-rotation KV quantization, normalization, attention reductions, index scoring and scheduling.
 
 The three companion engines add 399,360 logical SRAM bits in 15 banks, 96 FP8 lanes, private reduction trees and control. The shared activation quantizer adds 1,024 register-file bits. One RAM port serializes activation fetch and writeback. The CPU stalls during each projection, and the shared weight bus, scale arbitration, SRAM latency and high-fanout control all affect throughput. Compare identical prompts, clock constraints, memory latencies and output lengths. Report cycles and elapsed time to first token, inter-token intervals, accepted burst bytes, Lite reads/writes, routed area, slow-corner slack and activity-based energy per token. Reject a promotion on any numerical mismatch. Require a demonstrated end-to-end prefill benefit within the area and power budget and review decode regressions separately. A reduction in bytes alone is insufficient.
@@ -53,6 +78,8 @@ After the shorter tests, use `make -C full prefill-window` on a large simulation
 At [ddda51c](https://github.com/Arcadia-1/deepseek-rtl/issues/22#issuecomment-7717513243), the diagnostic BOS block 0 run attributed 93,681,363 cycles and 788,550 Lite writes to expansion. Its 37.75% share leads attention heads (18.85%) and activation quantization (16.99%). The uninstrumented run took 255,128,382 cycles. Do not subtract phase counts across different images. The same report measured 229,328,011 cycles for the 4-byte RV32IM control, 234,508,565 for 8-byte RV32IM and 255,128,382 for 8-byte RV32IMC. Code size alone is a poor guide to system throughput.
 
 The [cache experiment](../full/README.md#store-ordering-and-cpu-performance) isolates whether discarding a neighboring word on stores explains the additional Lite reads. Compare instruction fetch, stack, work and KV traffic at fixed ISA and compare the best control with the release configuration. A store probe adds an SRAM read and a path back to the write port. Include clock period and switching energy in the decision. A faster block 0 alone cannot establish a gain in prefill or decode throughput.
+
+[Simhost at b083053](https://github.com/Arcadia-1/deepseek-rtl/issues/22#issuecomment-7720856808) measured 30,724 identical FP32 words across six unmodified full-width BOS block 0 controls. With RV32IMC and 8-byte lines, merging stores reduced Lite reads from 1,666,372 to 279,182 and cycles from 255,025,609 to 248,975,997. Writes stayed at 2,848,489. The RV32IM merge control took 228,467,171 cycles despite 372,139 Lite reads. Track elapsed time and write pressure alongside read traffic before selecting an ISA. The worker needed temporary edits for the prefill and residual experiments on that revision. Those measurements cannot qualify a repository build.
 
 The [residual controller](../full/rtl/ds_residual_dma.sv) uses one arithmetic pipeline for both operations. Each full-width expansion reads five and writes four 32-bit elements per column. Collapse reads four and writes one. Two of each operation per block therefore request 92,160 RAM reads and 51,200 writes at H = 5,120. These counts exclude the CPU and the vocabulary head. A RAM read fetches a 64-bit line even when just one word is used. Additional bandwidth improvements remain possible.
 
