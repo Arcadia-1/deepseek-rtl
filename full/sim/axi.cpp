@@ -60,6 +60,9 @@ static unsigned char *at(uint64_t p){
     return &pages[p>>12][p&4095];
 }
 #include "layer_trace.hpp"
+#ifdef DS_SLICED
+#include "slice.hpp"
+#endif
 
 static void load(const std::string &dir){
     std::ifstream in(dir+"/axi.txt");
@@ -93,8 +96,7 @@ static void load(const std::string &dir){
         }
     }
 }
-static unsigned rnd(){
-    static uint32_t x=1214;
+static unsigned rnd(uint32_t &x){
     x^=x<<13;x^=x>>17;return x^=x<<5;
 }
 int main(int argc,char **argv)try{
@@ -161,7 +163,16 @@ int main(int argc,char **argv)try{
 #ifndef DS_BURST
     constexpr uint64_t burst_bytes=0,bursts=0,beats=0,first=0,last=0;
 #endif
-    uint32_t previous=~0u;
+    uint32_t previous=~0u, random_state=1214;
+#ifdef DS_SLICED
+    const uint64_t start=std::stoull(std::getenv("DS_SLICE_START")?std::getenv("DS_SLICE_START"):"0");
+    const uint64_t stop=std::stoull(std::getenv("DS_SLICE_STOP")?std::getenv("DS_SLICE_STOP"):"0");
+    const bool resume=start!=0;
+    if(stop<=start || snapshot || std::getenv("DS_TEST_RESTART"))
+        throw std::runtime_error("invalid slice configuration");
+#else
+    constexpr bool resume=false;
+#endif
     const char *columns=std::getenv("DS_LOGITS");
     std::ofstream logits;
     unsigned vocab=129280;
@@ -173,13 +184,14 @@ int main(int argc,char **argv)try{
 #endif
         if((hidden!=5120 && vocab!=64) || std::string(columns)!=std::to_string(vocab) || snapshot)
             throw std::runtime_error("logit trace requires a matching firmware image and vocabulary");
-        logits.open(std::string(argv[1])+"/logits.f32",std::ios::binary);
+        logits.open(std::string(argv[1])+"/logits.f32",
+                    std::ios::binary|(resume?std::ios::app:std::ios::trunc));
         if(!logits)throw std::runtime_error("cannot create logit trace");
     }
     LayerTrace layers;
     if(const char *layout=std::getenv("DS_TRACE_LAYOUT")){
         if(!columns || !profile)throw std::runtime_error("residual trace requires logits and profile");
-        layers.open(argv[1],layout,vocab);
+        layers.open(argv[1],layout,vocab,resume);
     }
 #ifdef DS_PREFILL_TEST
     // A reduced record is 20 bytes of packed KV and 20 bytes of index
@@ -194,7 +206,49 @@ int main(int argc,char **argv)try{
     bool sparse_replay=false;
 #endif
     uint64_t limit=std::getenv("DS_LIMIT")?strtoull(std::getenv("DS_LIMIT"),nullptr,10):UINT64_MAX;
+#ifdef DS_SLICED
+    if(!reduced || !layers.enabled || !profile || start>=limit)
+        throw std::runtime_error("slices require a reduced trace workload");
+    // Both directions follow the same field order. The reloaded image and
+    // trace layout come from the digest-checked input set in the driver.
+    auto checkpoint=[&](auto &io){
+        io(t,n,random_state,previous,aw,w,addr,data,mask,reads,writes,weight_reads,tokens);
+        for(auto &v:lite_reads)io(v);
+        for(auto &v:lite_writes)io(v);
+        io(burst_bytes,beats,bursts,peak,gaps,first,last,sparse_replay);
+        for(auto *h:{&lite_ar,&lite_aw,&lite_w,&token,&burst_ar})io.channel(*h);
+        uint32_t count=queue.size();
+        io(count);
+        if(count>16)throw std::runtime_error("invalid saved read count");
+        queue.resize(count);
+        for(auto &r:queue)io(r.addr,r.due,r.beats,r.width);
+        for(auto &source:written)for(auto &record:source)io(record);
+        io.ram();
+        layers.checkpoint(io);
+        io.close();
+    };
+    if(resume){
+        SliceIO<VerilatedRestore> input("DS_LOAD_STATE");
+        checkpoint(input);
+        if(n!=start || t.clk || !t.rst_n || t.halted || t.trap)
+            throw std::runtime_error("invalid restored cycle or clock");
+    }
+#endif
     for(;n<limit && !t.halted && !t.trap;n++){
+#ifdef DS_SLICED
+        // Stop before observing this cycle, after the preceding falling
+        // edge and every slave side effect. Resume at the very same point.
+        if(n==stop){
+            logits.close();
+            std::cout.flush();
+            std::cerr.flush();
+            if(!logits || !std::cout || !std::cerr)
+                throw std::runtime_error("failed to flush slice outputs");
+            SliceIO<VerilatedSave> output("DS_SAVE_STATE");
+            checkpoint(output);
+            return 75;
+        }
+#endif
         if(profile && previous!=t.progress){
             previous=t.progress;
             if(layers.enabled)layers.progress(previous);
@@ -216,7 +270,7 @@ int main(int argc,char **argv)try{
             }
         }
         if(snapshot && t.progress==1)break;
-        unsigned v=rnd();
+        unsigned v=rnd(random_state);
 
         t.token_ready=(v&1)!=0;
         t.m_axi_arready=!t.m_axi_rvalid && (v&6);

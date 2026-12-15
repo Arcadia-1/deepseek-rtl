@@ -14,69 +14,98 @@ from reference import expected
 from run import sha
 from capture import layout
 from traces import finish, read
+from slices import PAYLOADS, Slices, exclusive, publish
 
 BINARY = ROOT/'build/prefill/Vds_soc_burst'
-OUT = ROOT/'build/prefill-cases'
+SLICED = ROOT/'build/prefill-sliced/Vds_soc_burst'
 
 
-def build_id(ids, tiled):
+def build_id(ids, tiled, sliced):
     variant = 'window' if len(ids)>64 else 'small'
     if tiled:
         variant += '-prefill'
     revision = subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
     return dict(commit=revision, ids=ids, firmware=variant,
-                executable=sha(BINARY), elf=sha(ROOT/'build'/(variant+'.elf')),
+                sliced=sliced, executable=sha(SLICED if sliced else BINARY), elf=sha(ROOT/'build'/(variant+'.elf')),
                 symbols=sha(ROOT/'build'/(variant+'-symbols.elf')))
 
 
 def outputs(work):
-    files = ['tokens.log','axi.log','logits.f32','spec.json','map.cfg','axi.txt','trace.json']
+    files = ['tokens.log','axi.log','logits.f32','spec.json','map.cfg','axi.txt','trace.json','residuals.f32']
     files.extend(sorted(p.name for p in work.glob('*.bin')))
     return {name:sha(work/name) for name in files}
 
 
-def run(ids, tiled, collect):
+def case_dir(ids, tiled, sliced):
     tag = 'tile' if tiled else 'serial'
     long_window = len(ids)>64
     key = hashlib.sha256(bytes(ids)).hexdigest()[:12] if long_window else '-'.join(map(str,ids))
-    work = OUT/(f'window-{key}-{tag}' if long_window else f'{key}-{tag}')
+    root = ROOT/'build'/('prefill-slices' if sliced else 'prefill-cases')
+    return root/(f'window-{key}-{tag}' if long_window else f'{key}-{tag}')
+
+
+def prepare(work, ids, tiled):
+    long_window = len(ids)>64
+    weights = Fixture(work)
+    emit_image(work, weights, ids, list(range(64)), 2, small=True, prefill=tiled, long_window=long_window)
+    weights.data.extend(bytes(-len(weights.data) % 8))
+    weights.mapping[1].write_bytes(weights.data)
+    (work/'spec.json').write_text(json.dumps(weights.spec))
+    lines = (work/'memory.txt').read_text().splitlines()
+    if lines[-1] != f'W 1 {weights.mapping[1]}':
+        raise ValueError('expected one fixture shard')
+    lines[-1] = f'W {RAM_END} {weights.mapping[1]}'
+    (work/'axi.txt').write_text('\n'.join(lines)+'\n')
+    (work/'map.cfg').write_bytes(records([(1, RAM_END, len(weights.data))]))
+    for name in ('logits.f32', 'prefix.bin', 'residuals.f32', 'trace.json'):
+        (work/name).unlink(missing_ok=True)
+    if ids==[3,5]:
+        try:
+            layout(work,not tiled)
+        except ValueError:
+            pass
+        else:
+            raise ValueError('wrong firmware schedule accepted by trace loader')
+
+
+def run(ids, tiled, collect, sliced=False, cycles=None):
+    work = case_dir(ids,tiled,sliced)
     work.mkdir(parents=True, exist_ok=True)
+    with exclusive(work) as lock_fd:
+        return execute(work,ids,tiled,collect,sliced,cycles,lock_fd)
+
+
+def execute(work, ids, tiled, collect, sliced, cycles, lock_fd):
+    long_window = len(ids)>64
     marker = work/'complete.json'
-    build = build_id(ids,tiled)
+    build = build_id(ids,tiled,sliced)
+    cuts = 0
     if collect:
         if not marker.exists():
             raise ValueError(f'{work} missing successful capture')
         artifact = outputs(work)
-        if json.loads(marker.read_text())!=dict(build=build,outputs=artifact):
+        receipt = json.loads(marker.read_text())
+        cuts = receipt['cuts']
+        if type(cuts)!=int or cuts<0 or (cuts and not sliced):
+            raise ValueError('invalid restart count')
+        if receipt!=dict(build=build,outputs=artifact,cuts=cuts):
             raise ValueError(f'{work} incomplete or changed inputs or results')
     else:
+        if sliced and marker.exists():
+            raise ValueError('sliced run already complete, collect the pair')
         marker.unlink(missing_ok=True)
-        weights = Fixture(work)
-        emit_image(work, weights, ids, list(range(64)), 2, small=True, prefill=tiled, long_window=long_window)
-        weights.data.extend(bytes(-len(weights.data) % 8))
-        weights.mapping[1].write_bytes(weights.data)
-        (work/'spec.json').write_text(json.dumps(weights.spec))
-        lines = (work/'memory.txt').read_text().splitlines()
-        if lines[-1] != f'W 1 {weights.mapping[1]}':
-            raise ValueError('expected one fixture shard')
-        lines[-1] = f'W {RAM_END} {weights.mapping[1]}'
-        (work/'axi.txt').write_text('\n'.join(lines)+'\n')
-        (work/'map.cfg').write_bytes(records([(1, RAM_END, len(weights.data))]))
-        for name in ('logits.f32', 'prefix.bin', 'residuals.f32', 'trace.json'):
-            (work/name).unlink(missing_ok=True)
-        if ids==[3,5]:
-            try:
-                layout(work,not tiled)
-            except ValueError:
-                pass
-            else:
-                raise ValueError('wrong firmware schedule accepted by trace loader')
+        if not sliced or not (work/'resume.json').exists():
+            prepare(work,ids,tiled)
         env = dict(os.environ, **layout(work,tiled),
                    DS_LIMIT=os.getenv('DS_LIMIT', '60000000000' if long_window else '5000000000'))
-        # Stream progress to disk even when an external timeout kills a job.
-        with (work/'tokens.log').open('w') as stdout, (work/'axi.log').open('w') as stderr:
-            subprocess.run([BINARY, work],cwd=ROOT.parent,env=env,check=True,
-                           stdout=stdout,stderr=stderr)
+        if sliced:
+            job = Slices(work,build,env)
+            job.advance(SLICED,cycles,lambda:build_id(ids,tiled,True),lock_fd)
+            cuts = job.parts
+        else:
+            with (work/'tokens.log').open('w') as stdout, (work/'axi.log').open('w') as stderr:
+                subprocess.run([BINARY, work],cwd=ROOT.parent,env=env,check=True,
+                               pass_fds=(lock_fd,),stdout=stdout,stderr=stderr)
     log = (work/'axi.log').read_text()
     spec = json.loads((work/'spec.json').read_text())
     source = 'rtl-tiled' if tiled else 'rtl-serial'
@@ -132,19 +161,32 @@ def run(ids, tiled, collect):
             beats += ((offset % 32) + n*k + 31)//32
     if not collect:
         # Refuse a checkout or executable change during a long simulation.
-        if build!=build_id(ids,tiled):
+        if build!=build_id(ids,tiled,sliced):
             raise ValueError('build changed during capture')
         artifact = outputs(work)
-        with marker.open('x') as out:
-            json.dump(dict(build=build,outputs=artifact),out)
     common = tuple(artifact[name] for name in ('fixture.bin','spec.json','map.cfg','prompt.bin',
                                               'map.bin','hash.bin','rope.bin','tensors.bin'))
+    if not collect:
+        publish(marker,dict(build=build,outputs=artifact,cuts=cuts))
     return tokens, raw, kv, times, beats, trace.states, common
 
 
-def compare(ids, collect):
-    s = run(ids, False, collect)
-    t = run(ids, True, collect)
+def compare(ids, collect, sliced=False, control=False):
+    s = run(ids, False, collect, sliced)
+    t = run(ids, True, collect, sliced)
+    if control:
+        for tiled, captured in ((False,s),(True,t)):
+            baseline = run(ids,tiled,True)
+            continued = case_dir(ids,tiled,True)
+            direct = case_dir(ids,tiled,False)
+            if json.loads((continued/'complete.json').read_text())['cuts']<1:
+                raise ValueError('equivalence requires a real process restart')
+            if baseline[-1]!=captured[-1]:
+                raise ValueError('different reference inputs')
+            for name in PAYLOADS:
+                if sha(continued/name)!=sha(direct/name):
+                    raise ValueError(f'{continued} restarted run differs in {name}')
+            print('PASS uninterrupted vs resumed',continued.name,flush=True)
     if s[:3]!=t[:3] or s[4]!=t[4] or s[-1]!=t[-1]:
         raise ValueError(f'{ids} token, bitwise logit, KV or fixture mismatch')
     np.testing.assert_array_equal(s[5].view('<u4'), t[5].view('<u4'))
@@ -168,18 +210,27 @@ if __name__ == '__main__':
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--schedule',choices=('serial','tile'),help='capture one job for later comparison')
     mode.add_argument('--collect',action='store_true',help='compare completed jobs without rerunning the simulator')
+    parser.add_argument('--slice-cycles',type=int,help='run one resumable time slice of one schedule')
+    parser.add_argument('--sliced',action='store_true',help='collect resumed runs')
+    parser.add_argument('--against-continuous',action='store_true',help='also require identical uninterrupted captures')
     args = parser.parse_args()
+    if args.slice_cycles is not None and (not args.schedule or args.slice_cycles<=0):
+        parser.error('--slice-cycles needs a positive count and --schedule')
+    if args.sliced and not args.collect:
+        parser.error('--sliced requires --collect')
+    if args.against_continuous and not args.sliced:
+        parser.error('--against-continuous requires --sliced')
     if args.schedule:
         if not args.case:
             parser.error('--schedule requires --case')
-        run(cases[args.case],args.schedule=='tile',False)
+        run(cases[args.case],args.schedule=='tile',False,args.slice_cycles is not None,args.slice_cycles)
         print('CAPTURED',args.case,args.schedule,'pending paired comparison')
         raise SystemExit(0)
     if args.case:
-        compare(cases[args.case],args.collect)
+        compare(cases[args.case],args.collect,args.sliced,args.against_continuous)
         raise SystemExit(0)
-    short = compare(cases['short'],args.collect)
-    long = compare(cases['tail'],args.collect)
+    short = compare(cases['short'],args.collect,args.sliced,args.against_continuous)
+    long = compare(cases['tail'],args.collect,args.sliced,args.against_continuous)
     # Changing the suffix in the *same tile* cannot affect its first two
     # compressed positions. Packed KV includes the index key and scales.
     for src in range(4):

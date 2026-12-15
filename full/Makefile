@@ -194,6 +194,17 @@ PREFILL = build/prefill/Vds_soc_burst
 $(PREFILL): $(RTL) $(ROM) sim/axi.cpp sim/layer_trace.hpp tests/halt.hpp | build
 	verilator --cc --exe --build -j 4 -O3 $(SIM_FLAGS) "-GPrefill=1'b1" -CFLAGS "-DDS_BURST -DDS_PREFILL_TEST" --top-module ds_soc_burst -Mdir build/prefill $(RTL) "$(CURDIR)/sim/axi.cpp" >build/prefill-cc.log 2>&1 || { tail -40 build/prefill-cc.log; exit 1; }
 
+# The resumable diagnostic has its own model and outputs. Keep the normal
+# simulator as the uninterrupted reference, including for full checkpoints.
+SLICED = build/prefill-sliced/Vds_soc_burst
+$(SLICED): $(RTL) $(ROM) sim/axi.cpp sim/layer_trace.hpp sim/slice.hpp tests/halt.hpp | build
+	verilator --savable --cc --exe --build -j 4 -O3 $(SIM_FLAGS) "-GPrefill=1'b1" -CFLAGS "-std=c++17 -DDS_BURST -DDS_PREFILL_TEST -DDS_SLICED" --top-module ds_soc_burst -Mdir build/prefill-sliced $(RTL) "$(CURDIR)/sim/axi.cpp" >build/prefill-sliced-cc.log 2>&1 || { tail -40 build/prefill-sliced-cc.log; exit 1; }
+
+.PHONY: prefill-slice-build slice-test
+prefill-slice-build: $(SLICED) prefill-build prefill-window-build
+slice-test: $(SLICED) build/small.elf build/small-symbols.elf build/small-prefill.elf build/small-prefill-symbols.elf
+	$(PYTHON) tests/slice_test.py
+
 .PHONY: fp8-block-test projection-test prefill-test prefill-structural prefill-synth
 build/fp8-block/Vds_fp8_block: ../rtl/ds_rf.sv rtl/ds_fp8_block.sv tests/fp8_block.cpp | build
 	verilator -Wall --cc --exe --build -j 4 -O3 --top-module ds_fp8_block -Mdir build/fp8-block ../rtl/ds_rf.sv rtl/ds_fp8_block.sv "$(CURDIR)/tests/fp8_block.cpp"
