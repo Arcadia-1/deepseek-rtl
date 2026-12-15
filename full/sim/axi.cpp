@@ -41,6 +41,19 @@ struct HeldTransfer {
 using Page=std::array<unsigned char,4096>;
 static std::unordered_map<uint64_t,Page> pages;
 static constexpr uint64_t ram_end=1ULL<<35;
+// Count external transactions. The linker reserves the final 2 MiB below
+// the model descriptors for the stack. Work data also includes constants.
+enum RegionKind { Fetch, Stack, Work, PackedKV, Weight, Other, Categories };
+static const char *const names_lite[Categories]={"fetch","stack","work","kv","weight","other"};
+using Traffic=std::array<uint64_t,Categories>;
+static unsigned region(uint64_t address,bool instr){
+    if(instr)return Fetch;
+    if(address>=ram_end)return Weight;
+    if(address>=0x03e00000 && address<0x04000000)return Stack;
+    if(address>=0x00010000 && address<0x03e00000)return Work;
+    if(address>=(16ULL<<28) && address<(24ULL<<28))return PackedKV;
+    return Other;
+}
 struct Region {const unsigned char *p; uint64_t size;};
 static std::map<uint64_t,Region> weights;
 static unsigned char *at(uint64_t p){
@@ -132,6 +145,7 @@ int main(int argc,char **argv)try{
     uint64_t addr=0,data=0,reads=0,writes=0,tokens=0,n=0;
     unsigned mask=0;
     uint64_t weight_reads=0;
+    Traffic lite_reads{},lite_writes{};
     const char *profile_flag=std::getenv("DS_PROFILE");
     const bool profile=profile_flag && !std::strcmp(profile_flag,"1");
     // The diagnostic block-0 ELF encodes the phase in spare progress bits.
@@ -139,6 +153,7 @@ int main(int argc,char **argv)try{
     struct Boundary {
         unsigned phase;
         uint64_t cycles, reads, writes, bursts, beats;
+        Traffic rd,wr;
     };
     std::vector<Boundary> boundaries;
 #ifndef DS_BURST
@@ -182,7 +197,7 @@ int main(int argc,char **argv)try{
             }else
 #endif
             {
-                if(snapshot)boundaries.push_back({previous>>28,n,reads,writes,bursts,beats});
+                if(snapshot)boundaries.push_back({previous>>28,n,reads,writes,bursts,beats,lite_reads,lite_writes});
                 std::cerr<<"pos="<<((previous>>8)&0xfffff)<<" layer="<<(previous&255)
                          <<" cycles="<<n<<" reads="<<reads<<" writes="<<writes;
 #ifdef DS_BURST
@@ -248,6 +263,12 @@ int main(int argc,char **argv)try{
         bool r=t.m_axi_rready && t.m_axi_rvalid;
         bool b=t.m_axi_bready && t.m_axi_bvalid;
         uint64_t ra=t.m_axi_araddr;
+        if(ar){
+            const unsigned prot=t.m_axi_arprot;
+            if((prot&3) || (prot && ra>=ram_end))
+                throw std::runtime_error("invalid AXI read protection");
+            lite_reads[region(ra,prot==4)]++;
+        }
         if(t.m_axi_awvalid && t.m_axi_awready){aw=true;addr=t.m_axi_awaddr;}
         if(t.m_axi_wvalid && t.m_axi_wready){w=true;data=t.m_axi_wdata;mask=t.m_axi_wstrb;}
 #ifdef DS_PREFILL_TEST
@@ -359,12 +380,22 @@ int main(int argc,char **argv)try{
         }
         if(aw && w){
             if(addr>=ram_end || (addr&7))throw std::runtime_error("invalid AW");
+            lite_writes[region(addr,false)]++;
             auto p=at(addr);
             for(int i=0;i<8;i++)if(mask&(1<<i))p[i]=data>>(i*8);
             t.m_axi_bvalid=1;aw=w=false;writes++;
         }
         t.eval();
     }
+    uint64_t nr=0,nw=0;
+    std::cerr<<"LITE";
+    for(unsigned k=0;k<Categories;k++){
+        std::cerr<<" rd_"<<names_lite[k]<<"="<<lite_reads[k]
+                 <<" wr_"<<names_lite[k]<<"="<<lite_writes[k];
+        nr+=lite_reads[k];nw+=lite_writes[k];
+    }
+    std::cerr<<"\n";
+    if(nr!=reads || nw!=writes)throw std::runtime_error("unaccounted Lite traffic");
     std::cerr<<"AXI cycles="<<n<<" reads="<<reads<<" writes="<<writes<<" tokens="<<tokens
              <<" halted="<<int(t.halted)<<" status="<<t.status<<" trap="<<int(t.trap)<<"\n";
 #ifdef DS_BURST
@@ -392,19 +423,28 @@ int main(int argc,char **argv)try{
                     r.writes+=b.writes-a.writes;
                     r.bursts+=b.bursts-a.bursts;
                     r.beats+=b.beats-a.beats;
+                    for(unsigned j=0;j<Categories;j++){
+                        r.rd[j]+=b.rd[j]-a.rd[j];
+                        r.wr[j]+=b.wr[j]-a.wr[j];
+                    }
                     if(beats){
                         auto lo=std::max(first,a.cycles),hi=std::min(last+1,b.cycles);
                         if(hi>lo)windows[a.phase]+=hi-lo;
                     }
                 }
                 std::ofstream csv(std::string(argv[1])+"/phases.csv");
-                csv<<"phase,cycles,percent,reads,writes,bursts,beats,bus_window,beat_rate\n";
+                csv<<"phase,cycles,percent,reads,writes,bursts,beats,bus_window,beat_rate";
+                for(unsigned j=0;j<Categories;j++)
+                    csv<<",rd_"<<names_lite[j]<<",wr_"<<names_lite[j];
+                csv<<'\n';
                 for(size_t i=0;i<sums.size();i++){
                     const auto &r=sums[i];
                     if(!r.cycles)continue;
                     csv<<names[i]<<','<<r.cycles<<','<<100.*r.cycles/n<<','<<r.reads<<','
                        <<r.writes<<','<<r.bursts<<','<<r.beats<<','<<windows[i]<<','
-                       <<(windows[i]?double(r.beats)/windows[i]:0.)<<'\n';
+                       <<(windows[i]?double(r.beats)/windows[i]:0.);
+                    for(unsigned j=0;j<Categories;j++)csv<<','<<r.rd[j]<<','<<r.wr[j];
+                    csv<<'\n';
                 }
                 csv.close();
                 if(!csv)throw std::runtime_error("phase CSV write failed");

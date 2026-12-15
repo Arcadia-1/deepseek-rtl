@@ -17,11 +17,17 @@ make verify
 make verify-real
 ```
 
-- `make chip` covers lint, the release RV32IMC ELF, cache, compact dense, bridge simulation and bounded bridge assertions. `make verify` also runs both halt suites, gate and expert DMA, wide dense, burst simulation and proofs, structural and style checks, native tests, the reduced 40-layer fixture, ablation and standalone MoE including generic gate replay.
+- `make chip` covers lint, the release RV32IMC ELF, cache, compact dense, bridge simulation and bounded cache and bridge assertions. `make verify` also runs both halt suites, gate and expert DMA, wide dense, burst simulation and proofs, structural and style checks, native tests, the reduced 40-layer fixture, ablation and standalone MoE including generic gate replay.
 - `make verify-real` needs HTTP Range access to selected official weights. It builds the standalone oracle first and runs the compact and burst replays in sequence. The compact and burst simulation models use randomized initialization. Simulation builds check enabled addresses on SRAMs with non-power-of-two depths.
 - To use an existing [Python environment](requirements.txt), set `PYTHON=/absolute/path/to/python` on the make command line. Run the release image on a host with the complete raw files. The reduced firmware is only for regression.
 
-Run `make cpu-compare` on the shared host after the main numerical regression. This replays block 0 three times using the same posted-write and wide MoE datapaths. It reports ELF .text size and cycles, reads and writes for RV32IM with 4-byte and 8-byte lines, then RV32IMC with 8-byte lines. Keep the three logs under build/line*.log. The Lite totals include scalar weight accesses and are sensitive to layout and stalls.
+### Store ordering and CPU performance
+
+`make cache-proof` checks a symbolic physical word for 14 steps with two cache rows, arbitrary aliases, byte enables, probes and RAM stalls. The issuer must hold a pending request. DMA invalidates only while the CPU is idle. The RAM model updates at cache acceptance, so this check assumes ordered stores and coherent refills. Require one successful proof and a separate reachable fill, neighboring store and hit in `build/cache-proof.log`. Queue ordering, liveness and full-depth behavior need separate coverage.
+
+`make cache-soc-test` boots a self-contained program on the compact and burst tops. It writes adjacent words, changes one byte, exports both values, evicts the row with a 16 KiB alias and reads both values back. Expect three external stores. The two merging configurations need two data refills each, the 8-byte discard control needs three and the 4-byte control needs five. This test needs no weights.
+
+Run `make cpu-compare` after `make verify-real` on the shared host. It includes the pin-level test and six uninstrumented BOS block 0 runs. Cross RV32IM and RV32IMC with `DS_CACHE_MODE=word` (4 bytes), `discard` (8 bytes without store probes) and `merge` (8 bytes with probes). Each uses 16 KiB of data, the posted queue and wide MoE. Require identical 30,724 words of pre, x, y and residual state across all runs. Within each ISA require identical Lite write counts by class, Lite weight reads, bursts and beats. Merge must reduce both cycles and Lite reads relative to discard. Report the 4-byte comparison separately before selecting a default. Keep `build/cpu-compare.csv`, `build/cache-*.log` and private `build/cache-*-state.u32` snapshots. Layout and stalls can affect the totals.
 
 ### Partial-checkpoint tests
 
@@ -44,7 +50,7 @@ After `make verify-real`, run the following from `full/` on the shared worker.
 DS_PROFILE=1 DS_BURST=1 build/venv/bin/python tests/layer0.py
 ```
 
-This replay builds a separate unstripped `profile.elf` with phase markers in progress bits 31–28. The release firmware has no markers. The simulator records cycles, percentage, Lite transactions, bursts, beats and the overlap of each phase with the global burst window in `build/layer0/phases.csv`. The test requires all 15 phase categories and checks that the counters add up to the run totals. Use the uninstrumented run for performance acceptance. The diagnostic counts include marker instructions and MMIO stalls. To profile the compact port, unset `DS_BURST` and save the previous CSV first.
+This replay builds a separate unstripped `profile.elf` with phase markers in progress bits 31–28. The release firmware has no markers. The simulator records cycles, percentage, Lite transactions, bursts, beats and the overlap of each phase with the global burst window in `build/layer0/phases.csv`. The simulator counts Lite reads at address acceptance and writes once both address and data have arrived. The `LITE` line and CSV split `rd_` and `wr_` by instruction fetch, stack, work data including constants, packed KV, weights and other addresses. These counts include DMA traffic and exclude cache hits. The test requires all 15 phase categories and reconciles each class with the run totals. Use the uninstrumented run for performance acceptance. The diagnostic counts include marker instructions and MMIO stalls. To profile the compact port, unset `DS_BURST` and save the previous CSV first.
 
 ## Full checkpoint on a large worker
 

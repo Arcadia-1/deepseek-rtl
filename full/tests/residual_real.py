@@ -11,7 +11,7 @@ WORK=ROOT/'build/layer0'
 
 def run(mode,profile):
     env=dict(os.environ,DS_BURST='1',DS_MIX_MODE=mode,DS_PROFILE=str(int(profile)),
-             DS_IM_CONTROL='0',DS_WORD_CONTROL='0')
+             DS_IM_CONTROL='0',DS_CACHE_MODE='')
     env.pop('DS_LOGITS',None)
     tag=mode+('-profile' if profile else '')
     WORK.mkdir(exist_ok=True)

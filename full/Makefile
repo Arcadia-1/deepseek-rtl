@@ -8,8 +8,12 @@ VL = --x-initial unique --x-assign unique -Wno-TIMESCALEMOD -Wno-PINMISSING -Wno
 SIM_FLAGS = $(VL) -DDS_CHECK_SRAM
 .PHONY: all env lint smoke synth chip axi-synth bridge-test audit probe axi-probe index-test tp-test boot-test
 all: chip index-test packed-test smoke
-chip: lint build/release.elf cache-test store-test dense-test bridge-test bridge-proof
-.PHONY: bridge-proof
+chip: lint build/release.elf cache-test cache-proof store-test dense-test bridge-test bridge-proof
+.PHONY: bridge-proof cache-proof
+cache-proof: | build
+	yosys -ql build/cache-proof.log tests/cache_contract.ys
+	@test "$$(grep -Fc 'SAT proof finished - no model found: SUCCESS!' build/cache-proof.log)" -eq 1
+	@test "$$(grep -Fc 'SAT solving finished - model found:' build/cache-proof.log)" -eq 1
 bridge-proof: | build
 	yosys -ql build/axi-proof.log tests/axi_contract.ys
 	@test "$$(grep -Fc 'SAT proof finished - no model found: SUCCESS!' build/axi-proof.log)" -eq 1
@@ -23,6 +27,7 @@ lint: | build
 	$(PYTHON) tests/physical_test.py
 	verilator --lint-only $(VL) --top-module ds_soc_axi $(RTL)
 	verilator --lint-only -Wall --top-module ds_cpu_cache $(MEM) rtl/ds_cpu_cache.sv
+	verilator --lint-only -Wall "-GLine64=1'b1" --top-module ds_cpu_cache $(MEM) rtl/ds_cpu_cache.sv
 	verilator --lint-only -Wall --top-module ds_dense $(MEM) rtl/ds_dense.sv
 	verilator --lint-only -Wall --top-module ds_stream_dma rtl/ds_stream_dma.sv
 	verilator --lint-only -Wall --top-module ds_wide_dma $(MEM) rtl/ds_wide_dma.sv
@@ -171,11 +176,15 @@ tile-test: | build
 	vvp build/tile
 
 # Isolate cache-line and instruction encoding effects. Keep the same AXI
-# memory model, posted queue, wide MoE, numerical checks and RAM footprint.
+# memory model, posted queue, wide MoE, numerical checks and data capacity.
+build/burst-discard/Vds_soc_burst: $(RTL) $(ROM) sim/axi.cpp tests/halt.hpp | build
+	verilator --cc --exe --build -j 4 -O3 $(SIM_FLAGS) "-GProbeStores=1'b0" -CFLAGS -DDS_BURST --top-module ds_soc_burst -Mdir build/burst-discard $(RTL) "$(CURDIR)/sim/axi.cpp" >build/burst-discard.log 2>&1 || { tail -25 build/burst-discard.log; exit 1; }
 build/burst-word/Vds_soc_burst: $(RTL) $(ROM) sim/axi.cpp tests/halt.hpp | build
 	verilator --cc --exe --build -j 4 -O3 $(SIM_FLAGS) "-GLine64=1'b0" -CFLAGS -DDS_BURST --top-module ds_soc_burst -Mdir build/burst-word $(RTL) "$(CURDIR)/sim/axi.cpp" >build/burst-word.log 2>&1 || { tail -25 build/burst-word.log; exit 1; }
-.PHONY: cpu-compare
-cpu-compare: $(BURST) build/burst-word/Vds_soc_burst build/im-control.elf build/symbols.elf audit
+.PHONY: cache-soc-test cpu-compare
+cache-soc-test: $(AXI) $(BURST) build/burst-discard/Vds_soc_burst build/burst-word/Vds_soc_burst
+	$(PYTHON) tests/cache_soc.py
+cpu-compare: cache-soc-test build/im-control.elf build/symbols.elf audit
 	$(PYTHON) tests/cpu_compare.py
 
 PREFILL = build/prefill/Vds_soc_burst
