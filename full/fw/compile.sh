@@ -4,6 +4,7 @@ set -eu
 strip=-Wl,--strip-all
 cpu=generic_rv32+m+c
 variant=$1
+source_file=fw/main.c
 case "$variant" in
   *-symbols) variant=${variant%-symbols}; strip= ;;
 esac
@@ -21,6 +22,7 @@ case "$variant" in
   projection-serial) defs="-DDS_PREFILL -DPROJECTION_PROBE=1" ;;
   projection-tiled) defs="-DDS_PREFILL -DPROJECTION_PROBE=4" ;;
   probe) defs=-DPROBE ;;
+  scalar-probe) defs= ; source_file=tests/scalar_probe.c ;;
   moe-probe) defs=-DMOE_PROBE ;;
   profile) defs=-DDS_PROFILE_PHASES ; strip= ;;
   im-control) defs= ; strip= ; cpu=generic_rv32+m ;;
@@ -30,4 +32,4 @@ case "$variant" in
 esac
 "${PYTHON:-build/venv/bin/python}" -m ziglang cc -target riscv32-freestanding -mcpu="$cpu" \
   -ffreestanding -fno-builtin -fno-stack-protector -ffp-contract=off -O3 -g0 $strip -Wl,-T,fw/link.ld \
-  $defs fw/main.c -o build/"$1".elf
+  $defs "$source_file" -o build/"$1".elf

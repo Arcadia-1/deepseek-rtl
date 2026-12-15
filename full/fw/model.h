@@ -45,9 +45,31 @@ static inline u32 fetch(u64 p){
     IO[0]=scalar_page(p);
     return *(volatile u32*)(uintptr_t)(0x80000000|((u32)p&0x7ffffffc));
 }
-static inline float bload(u64 p,int i){
-    p+=2*i;return val((fetch(p)>>((p&2)*8))<<16);
-}
-static inline float fload(u64 p,int i){return val(fetch(p+i*4));}
-static inline u32 byte_at(u64 p){return (fetch(p)>>((p&3)*8))&255;}
 __attribute__((noreturn)) static void stop(u32 status){IO[2]=status;for(;;){}}
+
+// Check the original descriptor before adding a row displacement. Testing
+// only the resulting page would allow a carry into another mapped slot.
+static inline int scalar_span_valid(u64 base,u64 offset,u32 count,u32 width){
+    const u64 limit=1ull<<40;
+    u64 slot=base>>40,available=limit-(base&(limit-1));
+    if(!slot || slot>63 || !count || (width!=1 && width!=2 && width!=4))return 0;
+    if((base|offset)&(width-1))return 0;
+    return offset<available && (u64)count*width<=available-offset;
+}
+typedef struct {u64 next;u32 left,width,word;} ScalarStream;
+static inline ScalarStream scalar_stream(u64 base,u64 offset,u32 count,u32 width){
+    if(!scalar_span_valid(base,offset,count,width))stop(0x126);
+    u64 p=base+offset;
+    // Prime a partial leading word. Every subsequent refill is aligned.
+    return (ScalarStream){p,count,width,(p&3)?fetch(p):0};
+}
+static inline u32 scalar_next(ScalarStream*s){
+    if(!s->left)stop(0x126);
+    u64 p=s->next;
+    if(!(p&3))s->word=fetch(p);
+    s->left--;
+    s->next=p+s->width;
+    return (s->word>>((p&3)*8)) & (0xffffffffu>>(32-8*s->width));
+}
+static inline float next_bf16(ScalarStream*s){return val(scalar_next(s)<<16);}
+static inline float next_fp32(ScalarStream*s){return val(scalar_next(s));}

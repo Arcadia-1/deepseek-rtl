@@ -23,6 +23,8 @@ make verify-real
 
 ### Store ordering and CPU performance
 
+`make mmio-test` and `make stack-build` exercise [scalar weight accesses](hardware.md#scalar-weight-streams) on the compact, burst, tiled and private-stack configurations. Each must pass 14 first-embedding cases and nine interleaved stream cases. The [diagnostic ELF](tests/scalar_probe.c) uses the same scalar reader as the inference firmware. It publishes 99 raw words per case on the token port. See [traffic accounting](../docs/throughput.md#scalar-weight-traffic) for the real-weight gates.
+
 `make cache-proof` checks a symbolic physical word for 14 steps with two cache rows, arbitrary aliases, byte enables, probes and RAM stalls. The issuer must hold a pending request. DMA invalidates only while the CPU is idle. The RAM model updates at cache acceptance, so this check assumes ordered stores and coherent refills. Require one successful proof and a separate reachable fill, neighboring store and hit in `build/cache-proof.log`. Queue ordering, liveness and full-depth behavior need separate coverage.
 
 `make cache-soc-test` boots a self-contained program on the compact and burst tops. It writes adjacent words, changes one byte, exports both values, evicts the row with a 16 KiB alias and reads both values back. Expect three external stores. The two merging configurations need two data refills each, the 8-byte discard control needs three and the 4-byte control needs five. This test needs no weights.

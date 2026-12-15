@@ -256,6 +256,16 @@ def check_profile(log):
                  'attention_heads wo_a wo_b expand hc_ffn moe_gate moe_experts'.split())
     if len(rows)!=len(expected) or {r['phase'] for r in rows}!=expected:
         raise ValueError('missing or duplicate block-0 phase markers')
+    # Count distinct aligned 32-bit words within each scalar stream.
+    # RMS spans are separate even if their edge words happen to overlap.
+    weight_reads={row['phase']:int(row['rd_weight']) for row in rows}
+    gain_reads=0
+    for key in ('attn_norm','attn.q_norm','attn.kv_norm','ffn_norm'):
+        lo,hi=t[f'layers.0.{key}.weight']['data_offsets']
+        gain_reads+=((h+lo)%4+hi-lo+3)//4
+    if weight_reads['boot_embedding']!=2560 or weight_reads['norm']!=gain_reads:
+        raise ValueError(f'unexpected packed scalar reads {weight_reads}, expected 2560 and {gain_reads}')
+    print('PASS scalar weight reads at BOS',2560,'and RMSNorm',gain_reads)
     totals={}
     for line in log.splitlines():
         if line.startswith(('AXI cycles=', 'Burst latency=', 'LITE ')):

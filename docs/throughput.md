@@ -14,6 +14,14 @@ Five mandatory matrix categories in [traffic.py](../full/deploy/traffic.py) cons
 
 A 10 tokens/s single-stream goal requires at least 122.08 GB/s sustained weight payload. At 30 tokens/s it requires at least 366.24 GB/s. Even eight channels in the last scenario fall short of the first target. Evaluate a wider high-bandwidth memory controller interface and the corresponding replicated compute before selecting the memory system. There is no HBM PHY or selected package in this repository.
 
+## Scalar weight traffic
+
+The [scalar reader](../full/hardware.md#scalar-weight-streams) keeps each fetched 32-bit word until all its requested lanes have been consumed. It performs `ceil(((start mod 4) + bytes) / 4)` CPU loads per contiguous stream. Each CPU load still incurs a 64-bit Lite line read. Count that physical traffic even if two CPU loads touch the same line.
+
+At full-width BOS the first embedding needs 2,560 scalar loads for 5,120 BF16 values. Four separate RMS gain vectors cover 12,032 elements and need 6,016 loads plus one per vector that starts in the upper half of a word. The [phase checker](../full/tests/layer0.py) derives that count from the pinned tensor headers. A word-aligned 256-byte Engram row needs 64 loads and its eight scale bytes need two. Engram runs at layers 1 and 14, outside the block-0 benchmark.
+
+On simhost, run `make -C full verify-real`, `make -C full stack-real` and `make -C full stack-profile` serially. The [parent measurement](https://github.com/Arcadia-1/deepseek-rtl/issues/22#issuecomment-7745502058) at 98cf85a used 52,422,617 cycles, 276,055 Lite reads and 244,438 Lite writes with the private stack. Compare the changed code with that parent using the same tool versions, state words and matrix traffic. Report total reads, writes and cycles for both stack placements, including any compiler spill or code-layout cost. Use uninstrumented runs for performance. Require the reduced serial and tiled comparisons for the later layers. These counts alone cannot establish throughput or an ASIC clock.
+
 ## Prefill and independent sequences
 
 [The firmware](../full/fw/main.c) skips the vocabulary head until the final prompt position. With no reuse, P prompt tokens therefore consume P × 10,884,218,880 + 1,323,827,200 bytes for this subset. At P = 1,000 this is about 10.89 TB. A group of T activation rows can share dense and shared-expert weights once. For routed experts use the **union of selected IDs** per layer. Identical choices load 6 experts. Disjoint choices load up to min(6 T, 384). Independent uniform six-of-384 selections give an expected 384 × (1 − (1 − 6/384)^T) unique experts. Report all three scenarios until real router traces are available.

@@ -34,6 +34,7 @@ p=subprocess.run([ROOT/'build/axi/Vds_soc_axi',work],cwd=ROOT.parent,capture_out
                  env=dict(os.environ,DS_LIMIT='200000000'))
 print(p.stderr.strip())
 assert p.returncode==1 and not p.stdout
-assert f'DECERR address={hc&~7} weight_reads=5120\n' in p.stderr
+assert bos%4==0
+assert f'DECERR address={hc&~7} weight_reads=2560\n' in p.stderr
 assert 'tokens=0 halted=1 status=771 trap=0' in p.stderr
-print('PASS release ELF reads all 5120 BOS operands; first missing HC tensor triggers AXI DECERR and status 0x303, no token')
+print('PASS release ELF reads 5120 BOS operands in 2560 scalar loads, missing HC triggers 0x303 without a token')
