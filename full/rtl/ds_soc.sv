@@ -124,8 +124,9 @@ module ds_soc #(
     wire blocked_by_dense = dbusy && port != ds_pkg::DenseResult && !moe_read;
     wire no_producer = (port == ds_pkg::DenseResult && !dbusy) ||
                        (moe_read && cmd_ready);
-    wire bad_order, is_shared;
-    wire bad_command = bad_order || (store && port == ds_pkg::GateTable && cmd_ready) ||
+    wire bad_order, bad_matrix, is_shared;
+    wire bad_command = bad_order || bad_matrix ||
+                       (store && port == ds_pkg::GateTable && cmd_ready) ||
                        (store && port == ds_pkg::HaltPort && !cmd_ready && cpu_wdata == 0);
     wire partial = store && !(&cpu_strb);
     wire io_fault = mmio && (bad_port || partial || blocked_by_dense || no_producer || bad_command);
@@ -290,7 +291,8 @@ module ds_soc #(
         .port(port), .store(store), .commit(io && io_ready),
         .hidden_blocks(cpu_wdata[7:0]), .host_gate(cpu_wdata[16]),
         .packed_words(hidden_width[12:3]),
-        .shared_id(eid == 384), .shared(is_shared), .bad_order(bad_order)
+        .shared_id(eid == 384), .fp8(fmt == 2),
+        .shared(is_shared), .bad_order(bad_order), .bad_matrix(bad_matrix)
     );
     // An idle engine cannot consume a push or a DMA stream. Reject such
     // writes before the CPU can wait forever or a DMA can read a stale base.
@@ -448,6 +450,8 @@ module ds_soc #(
             // Keep the descriptor-specific partial-write diagnostics.
             if (mmio && !bad_port && partial && port >= ds_pkg::ProjectionSrc)
                 status <= (port <= ds_pkg::ProjectionLaunch) ? 32'h121 : 32'h123;
+            else if (mmio && !bad_port && !partial && !blocked_by_dense && bad_matrix)
+                status <= port == ds_pkg::DenseStart ? 32'h120 : 32'h121;
             else status <= ds_pkg::AccessFault;
         end else if (reject_moe) begin
             halted <= 1;
@@ -461,8 +465,8 @@ module ds_soc #(
                         status <= cpu_wdata;
                     end
                     3:  progress <= cpu_wdata;
-                    6:  dense_width <= cpu_wdata[15:0];
-                    7: begin
+                    ds_pkg::DenseWidth: dense_width <= cpu_wdata[15:0];
+                    ds_pkg::DenseShape: begin
                         fmt <= cpu_wdata[25:24];
                         dense_rows <= cpu_wdata[17:0];
                     end

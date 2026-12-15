@@ -1,5 +1,5 @@
-// Track the CPU's next legal MoE transfer. Count accepted MMIO transactions,
-// not internal engine cycles. A valid read can wait for the producer during
+// Track the next legal MoE transfer and ownership of shared matrix descriptors.
+// Count accepted MMIO transactions. A valid read can wait for the producer during
 // DMA and pipeline drain, while an impossible read must fail immediately.
 module ds_moe_mmio (
     input logic clk, rst_n, idle,
@@ -7,18 +7,28 @@ module ds_moe_mmio (
     input logic store, commit,
     input logic [7:0] hidden_blocks,
     input logic [9:0] packed_words,
-    input logic host_gate, shared_id,
-    output logic shared, bad_order
+    input logic host_gate, shared_id, fp8,
+    output logic shared, bad_order, bad_matrix
 );
     typedef enum logic [3:0] {
         Native, Scores, Packed, Rows, Biases, TableFull, NeedId, NeedDma, Results
     } phase_t;
     phase_t phase;
     logic [12:0] remaining;
-    // The six physical base registers survive between experts. Their valid
-    // bits do not. Every half must be supplied after consuming this ID.
-    logic [11:0] written;
+    // All engines share the same physical bases. Clear all validity bits
+    // together at handoff, even when a consumer uses only one pointer.
+    // Bits 11:0 cover the six pointer pairs, 12 is K and 13 is rows/format.
+    logic [13:0] written;
+    logic manual_input;
     wire base_write = store && port >= ds_pkg::FirstBase && port <= ds_pkg::LastBase;
+    wire dense_start = store && port == ds_pkg::DenseStart;
+    wire projection = store && port == ds_pkg::ProjectionLaunch;
+    wire matrix_ready = (&written[13:12]) && (&written[1:0]) &&
+                        (!(fp8 || projection) || (&written[3:2]));
+    // A projection supplies all its own activations. Do not fetch any
+    // source lines if the shared dense bank already contains CPU pushes.
+    assign bad_matrix = ((dense_start || projection) && !matrix_ready) ||
+                        (projection && manual_input);
     wire first_row = phase == Rows && remaining == 384;
     logic high_fresh, scale_fresh;
     wire host_input = phase == Scores || phase == Packed;
@@ -41,7 +51,7 @@ module ds_moe_mmio (
                 ds_pkg::GateStart:
                     bad_order = (phase != Rows && phase != TableFull) || !(&written[1:0]);
                 ds_pkg::ExpertId: bad_order = phase != NeedId;
-                ds_pkg::ExpertStart: bad_order = phase != NeedDma || !(&written);
+                ds_pkg::ExpertStart: bad_order = phase != NeedDma || !(&written[11:0]);
                 ds_pkg::MoeResult: bad_order = phase != Results;
                 ds_pkg::TokenPort: bad_order = store;
                 default: bad_order = 0;
@@ -54,12 +64,16 @@ module ds_moe_mmio (
             phase <= Native;
             remaining <= 0;
             written <= 0;
+            manual_input <= 0;
             shared <= 0;
             high_fresh <= 0;
             scale_fresh <= 0;
         end else if (commit) begin
             if (base_write) written[port[3:0]] <= 1;
             case (port)
+                ds_pkg::DenseWidth: if (store) written[12] <= 1;
+                ds_pkg::DenseShape: if (store) written[13] <= 1;
+                ds_pkg::DensePush: if (store) manual_input <= 1;
                 ds_pkg::MoeStart: begin
                     // Native accepts H BF16 words. Bypass accepts 384
                     // scores followed by H/8 packed activation words.
@@ -115,8 +129,10 @@ module ds_moe_mmio (
                     else phase <= NeedId;
                     written <= 0;
                 end
-                // Other users of the same pointer registers consume them.
-                ds_pkg::DenseStart, ds_pkg::ProjectionLaunch: if (store) written <= 0;
+                ds_pkg::DenseStart, ds_pkg::ProjectionLaunch: if (store) begin
+                    written <= 0;
+                    manual_input <= 0;
+                end
                 default: begin end
             endcase
         end

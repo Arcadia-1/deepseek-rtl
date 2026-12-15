@@ -1,11 +1,11 @@
 // The CPU may wait for a DMA drain or an engine handshake on any step.
 // Exercise actual production limits without instantiating a model image.
 module moe_mmio_test;
-    logic clk, rst_n, idle, store, commit, host_gate, shared_id;
+    logic clk, rst_n, idle, store, commit, host_gate, shared_id, fp8;
     logic [5:0] port;
     logic [7:0] hidden_blocks;
     logic [9:0] packed_words;
-    wire shared, bad_order;
+    wire shared, bad_order, bad_matrix;
     ds_moe_mmio dut (.*);
 
     task automatic tick;
@@ -21,12 +21,74 @@ module moe_mmio_test;
             commit = 0;
             repeat (2) begin
                 tick();
-                if (bad_order !== reject)
+                if (bad_order !== reject || bad_matrix !== 0)
                     $fatal(1, "port %0d store %0d expected reject %0d", index, write_op, reject);
             end
             commit = !reject;
             tick();
             commit = 0;
+        end
+    endtask
+
+    task automatic launch(input [5:0] index, input bit reject);
+        begin
+            port = index;
+            store = 1;
+            commit = 0;
+            repeat (3) begin
+                tick();
+                if (bad_order !== 0 || bad_matrix !== reject)
+                    $fatal(1,"matrix port %0d expected reject %0d",index,reject);
+            end
+            commit = !reject;
+            tick();
+            commit = 0;
+        end
+    endtask
+
+    task automatic matrix_case;
+        begin
+            // A noncommitted pointer half cannot finish a descriptor.
+            access(7,1,0);
+            access(6,1,0);
+            access(17,1,0);
+            port = 16;
+            repeat (3) tick();
+            launch(5,1);
+            access(16,1,0);
+            access(40,0,0); // capability probe cannot consume a pointer
+            launch(5,0);    // no scales required for BF16
+            launch(5,1);
+
+            fp8 = 1;
+            access(6,1,0);
+            access(7,1,0);
+            access(16,1,0);
+            access(17,1,0);
+            access(19,1,0);
+            launch(5,1);
+            launch(40,1);
+            access(18,1,0);
+            access(4,1,0); // manual activation still in the shared bank
+            launch(40,1);
+            launch(5,0);
+            for (integer j=16; j<20; j=j+1) access(j,1,0);
+            access(6,1,0);
+            launch(40,1);
+            access(7,1,0);
+            launch(40,0);
+            launch(5,1);
+            launch(40,1);
+
+            // Reset during programming must discard shape and base validity.
+            for (integer j=16; j<20; j=j+1) access(j,1,0);
+            access(6,1,0);
+            access(7,1,0);
+            rst_n=0;
+            tick();
+            rst_n=1;
+            launch(40,1);
+            fp8=0;
         end
     endtask
 
@@ -69,6 +131,9 @@ module moe_mmio_test;
                 access(13,1,1);
                 access(16,1,0);
                 access(13,1,0);
+                access(6,1,0);
+                access(7,1,0);
+                launch(5,1); // expert consumed both halves of the shared base
                 access(13,1,1);
             end
             access(12,0,1);
@@ -138,9 +203,10 @@ module moe_mmio_test;
 
     initial begin
         clk=0; rst_n=0; commit=0; idle=1; store=0; port=0;
-        shared_id=0; host_gate=0; hidden_blocks=0; packed_words=0;
+        shared_id=0; host_gate=0; hidden_blocks=0; packed_words=0; fp8=0;
         tick();
         rst_n=1;
+        matrix_case();
         native_case(1,0);
         native_case(160,1);
         bypass_case(1);
@@ -154,6 +220,7 @@ module moe_mmio_test;
         start(1,1);
         access(10,1,1);
         if (shared !== 0) $fatal(1, "stale shared expert");
+        $display("PASS matrix descriptor freshness, manual input exclusion and reset");
         $display("PASS MoE MMIO sequencing, stalled commits, fresh descriptors and restart");
         $finish;
     end
