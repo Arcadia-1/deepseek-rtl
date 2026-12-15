@@ -59,6 +59,8 @@ static std::map<uint64_t,Region> weights;
 static unsigned char *at(uint64_t p){
     return &pages[p>>12][p&4095];
 }
+#include "layer_trace.hpp"
+
 static void load(const std::string &dir){
     std::ifstream in(dir+"/axi.txt");
     if(!in)throw std::runtime_error("missing axi.txt");
@@ -174,6 +176,11 @@ int main(int argc,char **argv)try{
         logits.open(std::string(argv[1])+"/logits.f32",std::ios::binary);
         if(!logits)throw std::runtime_error("cannot create logit trace");
     }
+    LayerTrace layers;
+    if(const char *layout=std::getenv("DS_TRACE_LAYOUT")){
+        if(!columns || !profile)throw std::runtime_error("residual trace requires logits and profile");
+        layers.open(argv[1],layout,vocab);
+    }
 #ifdef DS_PREFILL_TEST
     // A reduced record is 20 bytes of packed KV and 20 bytes of index
     // data. Track individual byte strobes, including the upper word lane.
@@ -190,6 +197,7 @@ int main(int argc,char **argv)try{
     for(;n<limit && !t.halted && !t.trap;n++){
         if(profile && previous!=t.progress){
             previous=t.progress;
+            if(layers.enabled)layers.progress(previous);
 #ifdef DS_PREFILL_TEST
             if(trace_queries && (previous>>30)){
                 std::cerr<<"KV_QUERY tag="<<(previous>>30)<<" pos="<<((previous>>8)&0xfffff)
@@ -308,6 +316,7 @@ int main(int argc,char **argv)try{
         }
 #endif
         if(t.token_valid && t.token_ready){
+            if(layers.enabled)layers.token(t.progress);
             if(columns){
                 // Sample committed write-through RAM on the token handshake.
                 for(unsigned pos=0;pos<vocab*4;pos+=4096){
@@ -381,6 +390,7 @@ int main(int argc,char **argv)try{
         if(aw && w){
             if(addr>=ram_end || (addr&7))throw std::runtime_error("invalid AW");
             lite_writes[region(addr,false)]++;
+            if(layers.enabled)layers.store(addr,mask);
             auto p=at(addr);
             for(int i=0;i<8;i++)if(mask&(1<<i))p[i]=data>>(i*8);
             t.m_axi_bvalid=1;aw=w=false;writes++;
@@ -459,6 +469,7 @@ int main(int argc,char **argv)try{
             std::cerr<<"Captured work RAM on entry to layer 1, position 0\n";
         }
     }
+    if(ok && layers.enabled)layers.finish(tokens);
     t.final();
     for(auto &w:weights)munmap(const_cast<unsigned char*>(w.second.p),w.second.size);
     return ok?0:1;

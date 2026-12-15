@@ -63,6 +63,8 @@ DS_PROFILE=1 build/venv/bin/python deploy/run.py burst --root /data/ds1214 --pro
 
 Use `burst --prefill` or `image --prefill` to select the four-position firmware. An exported prefill image requires `ds_soc_burst` with `Prefill=1` and `Line64=1`. This configuration still needs functional, area, timing and full-checkpoint evidence.
 
+For [layer-by-layer comparison](full/README.md#aligned-layer-and-logit-traces), capture the four residual streams at all 40 decoder boundaries and the full logit row for each prediction. The comparison stops after the first differing greedy token. Keep traces on the shared workers.
+
 [Hardware and boot protocol](full/hardware.md) · [Deployment and official GPU reference](full/README.md) · [Model sources](docs/model-research.md) · [MoE design](docs/design.md)
 
 This independent project retains the licenses of [DeepSeek](full/vendor/deepseek/LICENSE), [PicoRV32](full/vendor/picorv32.v) and [Zig](full/vendor/Zig-LICENSE).

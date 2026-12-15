@@ -263,6 +263,7 @@ typedef struct {
     float retrieved[KEEP][D];
     unsigned char candidates[(MAXLEN+BS-1)/BS];
 } TokenContext;
+_Static_assert(__builtin_offsetof(TokenContext,streams)==0,"trace requires streams first");
 static TokenContext context[Tile] __attribute__((aligned(64)));
 static float *residual,*x,*y,*q,*qr,*o,*low,*pre,*post,(*comb)[4],*iw,(*gather)[D];
 static unsigned char *candidate;

@@ -37,11 +37,14 @@ build/%.elf: fw/model.h fw/index.h fw/projection.h fw/prefill.h fw/main.c fw/lin
 	PYTHON=$(PYTHON) sh fw/compile.sh $*
 $(SIM): $(RTL) $(ROM) sim/ram.cpp | build
 	verilator --cc --exe --build -j 4 -O3 $(SIM_FLAGS) --top-module ds_soc -Mdir build/obj $(RTL) "$(CURDIR)/sim/ram.cpp" >build/cc.log 2>&1 || { tail -40 build/cc.log; exit 1; }
-$(AXI): $(RTL) $(ROM) sim/axi.cpp tests/halt.hpp | build
+$(AXI): $(RTL) $(ROM) sim/axi.cpp sim/layer_trace.hpp tests/halt.hpp | build
 	verilator --cc --exe --build -j 4 -O3 $(SIM_FLAGS) --top-module ds_soc_axi -Mdir build/axi $(RTL) "$(CURDIR)/sim/axi.cpp" >build/axi-cc.log 2>&1 || { tail -40 build/axi-cc.log; exit 1; }
+.PHONY: trace-build
+trace-build: build/prefill/Vds_soc_burst build/release.elf build/symbols.elf build/prefill.elf build/prefill-symbols.elf
 .PHONY: quality-test
 quality-test:
 	$(PYTHON) tests/quality_test.py
+	$(PYTHON) tests/trace_test.py
 smoke: quality-test $(SIM) build/small.elf
 	$(PYTHON) tests/fixture.py
 	cd .. && DS_LOGITS=64 DS_STALL=1 DS_LIMIT=1200000000 full/$(SIM) full/build/small >full/build/tokens.log 2>full/build/small.log || { tail -20 full/build/small.log; exit 1; }
@@ -98,7 +101,7 @@ layer0: $(AXI) build/symbols.elf audit
 	$(PYTHON) tests/layer0.py
 
 BURST = build/burst/Vds_soc_burst
-$(BURST): $(RTL) $(ROM) sim/axi.cpp tests/halt.hpp | build
+$(BURST): $(RTL) $(ROM) sim/axi.cpp sim/layer_trace.hpp tests/halt.hpp | build
 	verilator --cc --exe --build -j 4 -O3 $(SIM_FLAGS) -CFLAGS -DDS_BURST --top-module ds_soc_burst -Mdir build/burst $(RTL) "$(CURDIR)/sim/axi.cpp" >build/burst-cc.log 2>&1 || { tail -25 build/burst-cc.log; exit 1; }
 .PHONY: halt-test
 halt-test: $(AXI) $(BURST)
@@ -177,9 +180,9 @@ tile-test: | build
 
 # Isolate cache-line and instruction encoding effects. Keep the same AXI
 # memory model, posted queue, wide MoE, numerical checks and data capacity.
-build/burst-discard/Vds_soc_burst: $(RTL) $(ROM) sim/axi.cpp tests/halt.hpp | build
+build/burst-discard/Vds_soc_burst: $(RTL) $(ROM) sim/axi.cpp sim/layer_trace.hpp tests/halt.hpp | build
 	verilator --cc --exe --build -j 4 -O3 $(SIM_FLAGS) "-GProbeStores=1'b0" -CFLAGS -DDS_BURST --top-module ds_soc_burst -Mdir build/burst-discard $(RTL) "$(CURDIR)/sim/axi.cpp" >build/burst-discard.log 2>&1 || { tail -25 build/burst-discard.log; exit 1; }
-build/burst-word/Vds_soc_burst: $(RTL) $(ROM) sim/axi.cpp tests/halt.hpp | build
+build/burst-word/Vds_soc_burst: $(RTL) $(ROM) sim/axi.cpp sim/layer_trace.hpp tests/halt.hpp | build
 	verilator --cc --exe --build -j 4 -O3 $(SIM_FLAGS) "-GLine64=1'b0" -CFLAGS -DDS_BURST --top-module ds_soc_burst -Mdir build/burst-word $(RTL) "$(CURDIR)/sim/axi.cpp" >build/burst-word.log 2>&1 || { tail -25 build/burst-word.log; exit 1; }
 .PHONY: cache-soc-test cpu-compare
 cache-soc-test: $(AXI) $(BURST) build/burst-discard/Vds_soc_burst build/burst-word/Vds_soc_burst
@@ -188,7 +191,7 @@ cpu-compare: cache-soc-test build/im-control.elf build/symbols.elf audit
 	$(PYTHON) tests/cpu_compare.py
 
 PREFILL = build/prefill/Vds_soc_burst
-$(PREFILL): $(RTL) $(ROM) sim/axi.cpp tests/halt.hpp | build
+$(PREFILL): $(RTL) $(ROM) sim/axi.cpp sim/layer_trace.hpp tests/halt.hpp | build
 	verilator --cc --exe --build -j 4 -O3 $(SIM_FLAGS) "-GPrefill=1'b1" -CFLAGS "-DDS_BURST -DDS_PREFILL_TEST" --top-module ds_soc_burst -Mdir build/prefill $(RTL) "$(CURDIR)/sim/axi.cpp" >build/prefill-cc.log 2>&1 || { tail -40 build/prefill-cc.log; exit 1; }
 
 .PHONY: fp8-block-test projection-test prefill-test prefill-structural prefill-synth
@@ -200,12 +203,12 @@ projection-test: | build
 	iverilog -g2012 -DDS_CHECK_SRAM -s projection_test -o build/projection $(MEM) rtl/ds_dense.sv rtl/ds_fp8_block.sv rtl/ds_projection_dma.sv tests/projection_dma.sv
 	vvp build/projection
 .PHONY: prefill-build prefill-window-build
-prefill-build: residual-test fp8-block-test projection-test $(PREFILL) build/small.elf build/small-prefill.elf build/prefill.elf
+prefill-build: residual-test fp8-block-test projection-test $(PREFILL) build/small.elf build/small-prefill.elf build/prefill.elf build/small-symbols.elf build/small-prefill-symbols.elf
 	cd .. && full/$(PREFILL) --halt-test
 prefill-test: prefill-build
 	$(PYTHON) tests/prefill.py
 .PHONY: projection-real prefill-window
-prefill-window-build: $(PREFILL) build/window.elf build/window-prefill.elf
+prefill-window-build: $(PREFILL) build/window.elf build/window-prefill.elf build/window-symbols.elf build/window-prefill-symbols.elf
 prefill-window: prefill-window-build
 	$(PYTHON) tests/prefill.py --case window
 projection-real: $(PREFILL) $(BURST) build/probe.elf build/projection-serial.elf build/projection-tiled.elf audit

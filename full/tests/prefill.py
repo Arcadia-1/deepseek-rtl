@@ -12,6 +12,8 @@ from image import ROOT, emit_image
 from physical import RAM_END, records
 from reference import expected
 from run import sha
+from capture import layout
+from traces import finish, read
 
 BINARY = ROOT/'build/prefill/Vds_soc_burst'
 OUT = ROOT/'build/prefill-cases'
@@ -23,11 +25,12 @@ def build_id(ids, tiled):
         variant += '-prefill'
     revision = subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
     return dict(commit=revision, ids=ids, firmware=variant,
-                executable=sha(BINARY), elf=sha(ROOT/'build'/(variant+'.elf')))
+                executable=sha(BINARY), elf=sha(ROOT/'build'/(variant+'.elf')),
+                symbols=sha(ROOT/'build'/(variant+'-symbols.elf')))
 
 
 def outputs(work):
-    files = ['tokens.log','axi.log','logits.f32','spec.json','map.cfg','axi.txt']
+    files = ['tokens.log','axi.log','logits.f32','spec.json','map.cfg','axi.txt','trace.json']
     files.extend(sorted(p.name for p in work.glob('*.bin')))
     return {name:sha(work/name) for name in files}
 
@@ -59,9 +62,16 @@ def run(ids, tiled, collect):
         lines[-1] = f'W {RAM_END} {weights.mapping[1]}'
         (work/'axi.txt').write_text('\n'.join(lines)+'\n')
         (work/'map.cfg').write_bytes(records([(1, RAM_END, len(weights.data))]))
-        for name in ('logits.f32', 'prefix.bin'):
+        for name in ('logits.f32', 'prefix.bin', 'residuals.f32', 'trace.json'):
             (work/name).unlink(missing_ok=True)
-        env = dict(os.environ, DS_LOGITS='64', DS_PROFILE='1',
+        if ids==[3,5]:
+            try:
+                layout(work,not tiled)
+            except ValueError:
+                pass
+            else:
+                raise ValueError('wrong firmware schedule accepted by trace loader')
+        env = dict(os.environ, **layout(work,tiled),
                    DS_LIMIT=os.getenv('DS_LIMIT', '60000000000' if long_window else '5000000000'))
         # Stream progress to disk even when an external timeout kills a job.
         with (work/'tokens.log').open('w') as stdout, (work/'axi.log').open('w') as stderr:
@@ -69,15 +79,22 @@ def run(ids, tiled, collect):
                            stdout=stdout,stderr=stderr)
     log = (work/'axi.log').read_text()
     spec = json.loads((work/'spec.json').read_text())
-    tokens = [int(v) for v in re.findall(r'^TOKEN (\d+)$', (work/'tokens.log').read_text(), re.M)]
-    if not tokens or len(tokens)>2 or (len(tokens)<2 and tokens[-1]!=1) or 1 in tokens[:-1]:
-        raise ValueError(f'bad token count or EOS {tokens}')
-    raw = (work/'logits.f32').read_bytes()
-    logits = np.frombuffer(raw, '<f4').reshape(len(tokens), 64)
-    if not np.isfinite(logits).all() or logits.argmax(1).tolist()!=tokens:
-        raise ValueError(f'{work} invalid logits or argmax')
+    source = 'rtl-tiled' if tiled else 'rtl-serial'
+    trace = read(work) if collect else finish(work, source)
+    if trace.source!=source or trace.commit!=build['commit']:
+        raise ValueError('trace schedule or revision mismatch')
+    tokens = trace.tokens
+    raw = trace.logits.tobytes()
+    logits = trace.logits
     if not tiled and ids==[3,5]:
-        ref = expected(work)
+        states = []
+        ref = expected(work,states=states)
+        states = np.asarray(states)
+        layer_errors = (np.linalg.norm(trace.states-states,axis=(2,3)) /
+                        np.linalg.norm(states,axis=(2,3)))
+        if not np.isfinite(layer_errors).all() or not np.all(np.any(trace.states,axis=(2,3))):
+            raise ValueError('invalid reduced residual capture')
+        print('Independent reduced residual relative L2 by layer',layer_errors.tolist())
         np.testing.assert_allclose(logits, ref, rtol=1e-6, atol=1e-7)
         if tokens!=ref.argmax(1).tolist() or len(tokens)!=2:
             raise ValueError('independent reference mismatch')
@@ -122,7 +139,7 @@ def run(ids, tiled, collect):
             json.dump(dict(build=build,outputs=artifact),out)
     common = tuple(artifact[name] for name in ('fixture.bin','spec.json','map.cfg','prompt.bin',
                                               'map.bin','hash.bin','rope.bin','tensors.bin'))
-    return tokens, raw, kv, times, beats, common
+    return tokens, raw, kv, times, beats, trace.states, common
 
 
 def compare(ids, collect):
@@ -130,6 +147,7 @@ def compare(ids, collect):
     t = run(ids, True, collect)
     if s[:3]!=t[:3] or s[4]!=t[4] or s[-1]!=t[-1]:
         raise ValueError(f'{ids} token, bitwise logit, KV or fixture mismatch')
+    np.testing.assert_array_equal(s[5].view('<u4'), t[5].view('<u4'))
     saved = (len(ids)-(len(ids)+3)//4)*s[4]
     for i, (a,b) in enumerate(zip(s[3],t[3])):
         if a['beats']-b['beats']!=saved or a['bytes']-b['bytes']!=32*saved:
@@ -138,7 +156,7 @@ def compare(ids, collect):
         tile = b['cycles']-(t[3][i-1]['cycles'] if i else 0)
         print('decode' if i else 'TTFT', 'serial', serial, 'tile', tile,
               'REGRESSION' if tile>serial else 'no cycle regression', flush=True)
-    print('PASS causal schedule length', len(ids), 'exact logits and KV, saved beats', saved, flush=True)
+    print('PASS causal schedule length', len(ids), 'exact 40-layer residuals, logits and KV, saved beats', saved, flush=True)
     return t[2]
 
 

@@ -89,10 +89,49 @@ bash gpu.sh --root /data/ds1214
 
 [gpu.sh](gpu.sh) sets up `build/gpu` with access to the installed CUDA PyTorch and the [official dependencies](vendor/deepseek/inference/requirements.txt). Override `PYTHON` or `V41_GPU_ENV` as needed. The wrapper reuses converted ranks under `tp8/` when their revision marker matches. Use the separate `fetch`, `verify` and `convert` actions for staged preparation. Interactive mode accepts `/clear` and `/exit`. The official generator defaults to a 4,096-position instance for batch input and 65,536 for interactive use. Use the [official entry point](vendor/deepseek/inference/README.md) for optional multimodal runs.
 
-For a numerical comparison, align input IDs, templates, token order and greedy decoding. Capture reference FP32 logits for the same prefixes before using [quality.py](tests/quality.py). Stop at the first divergence or replay identical prefixes. A generated text example alone cannot establish numerical equivalence.
+## Aligned layer and logit traces
+
+Run these commands from `full/` in a clean checkout on the assigned workers. Record `git rev-parse HEAD`, tool versions and each return code. Use a fresh private directory for each prompt. After the [frontend gates](https://github.com/Arcadia-1/deepseek-rtl/issues/22), run on the large RTL host with the pinned raw files.
+
+```sh
+set -eu
+make env
+make toolchain trace-build
+py=build/venv/bin/python
+root=/data/ds1214
+work=$(mktemp -d "$root/trace.XXXXXXXX")
+echo "$work"
+"$py" deploy/run.py verify --root "$root"
+for mode in serial tiled
+do
+  set -- --raw "$root/raw" --out "$work/$mode" --prompt 'Explain sparse attention.' --new 2
+  if [ "$mode" = tiled ]; then set -- "$@" --prefill; fi
+  "$py" deploy/image.py "$@"
+done
+"$py" deploy/capture.py "$work/serial"
+"$py" deploy/capture.py "$work/tiled" --prefill
+"$py" tests/compare_traces.py --exact "$work/serial" "$work/tiled" >"$work/rtl.jsonl"
+```
+
+Both schedules use the same `Prefill=1` burst simulator. [capture.py](deploy/capture.py) requires the symbol ELF and the loaded firmware segments to agree byte for byte. The [AXI slave](sim/layer_trace.hpp) observes committed RAM at the next layer's progress write and at the token handshake for layer 39. Posted writes must drain before both events. The monitor requires a write strobe for every residual byte between captures. Each retained position is the final prompt token or the next decode input. For a partial final tile the trace selects its last active context. Earlier prompt positions are outside this capture. The reduced `make prefill-test` and `make prefill-window` exercises also compare the per-layer streams between schedules.
+
+Use an authorized GPU worker with the same checkout, a converted TP8 checkpoint from the verified raw files and the environment described above. Set `work` to the private path printed by the RTL commands. Only the exact `serial/prompt.bin` is needed as model input. Keep logs and traces in private storage shared with the comparison job.
+
+```sh
+build/gpu/bin/python -m torch.distributed.run --standalone --nproc-per-node 8 \
+  deploy/gpu_trace.py --tp /data/ds1214/tp8 \
+  --prompt-file "$work/serial/prompt.bin" --out "$work/gpu"
+build/venv/bin/python tests/compare_traces.py "$work/gpu" "$work/serial" >"$work/gpu-rtl.jsonl"
+```
+
+[gpu_trace.py](deploy/gpu_trace.py) uses the unmodified official text backbone at temperature zero. Rank zero records the four post-FFN streams returned by each decoder block and the gathered logits. It retains a real EOS if predicted. The trace contains no synthetic terminal token. Tensor-parallel checkpoint provenance still depends on conversion from verified shards. The revision marker and tokenizer checks cannot validate the converted tensor data.
+
+Each prediction contributes 40 × 4 × 5,120 residual values in layer, stream and channel order plus 129,280 logits. Both files use little-endian FP32, totaling 3,793,920 bytes per prediction per run. Keep `trace.json`, `prompt.bin`, `tokens.log`, `residuals.f32`, `logits.f32` and the RTL `axi.log` together. The manifest records the checkout commit and payload digests. A checkout ID alone cannot identify stale build products.
+
+[compare_traces.py](tests/compare_traces.py) checks matching Git commits, file digests, prompt IDs, budgets, row counts, finiteness, greedy IDs, EOS and clean AXI completion. The exact gate requires matching serial and tiled residual and logit bits. GPU comparisons report relative L2 per layer and logit row, KL in nats, the first different residual coordinate and logit index, and both predictions. The first token disagreement produces one final aligned row and a failing exit. Later prefixes differ. Matching greedy IDs alone cannot establish a numerical error bound. Use [quality.py](tests/quality.py) separately for teacher-forced labels. Do not use the GPU capture to benchmark latency.
 
 ## ASIC implementation and sources
 
-Use the [ICsprout55 guide](flow/README.md) on the backend worker. `make ics55` maps six isolated blocks plus AXI stream and dense when their authorized SRAM bundles are supplied. It evaluates 100, 250 and 500 MHz across SS, TT and FF. The default gate is 100 MHz. Report integrated physical design and signoff separately in [the backend work order](https://github.com/Arcadia-1/deepseek-rtl/issues/13).
+Use the [ICsprout55 guide](flow/README.md) on the backend worker. `make ics55` maps eleven isolated blocks plus AXI stream and dense when their authorized SRAM bundles are supplied. It evaluates 100, 250 and 500 MHz across SS, TT and FF. The default gate is 100 MHz. Report integrated physical design and signoff separately in [the backend work order](https://github.com/Arcadia-1/deepseek-rtl/issues/13).
 
 The [DeepSeek reference](vendor/deepseek/) retains its [MIT license](vendor/deepseek/LICENSE) and the pinned inference and encoding code. The [PicoRV32 source](vendor/picorv32.v) retains the license from [ef203c2](https://github.com/YosysHQ/picorv32/blob/ef203c2b0a3fb793280f5114941416c425c5b461/picorv32.v).
