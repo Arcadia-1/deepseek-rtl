@@ -20,7 +20,7 @@ The 667-bit burst interface connects to on-chip interconnect and memory controll
 
 The [shared-host comparison at a211b7f](https://github.com/Arcadia-1/deepseek-rtl/issues/22#issuecomment-7728424842) used official weight ranges for the first decoder block on the beginning-of-sequence token. With tiled firmware and hardware dot products, moving the CPU stack on chip cut AXI4-Lite writes from 583,487 to 244,438. Cycles fell only 0.65%, from 52,658,218 to 52,316,332. The 30 million cycle goal remains open. Attention heads consumed 54.87% of the instrumented private-stack run.
 
-At the same revision, serial and tiled schedules agreed on both predictions across 40 layers in two reduced-width fixtures. Generation with the full checkpoint and physical signoff remain open. Use the exact commit and configuration when comparing results. Build from source for the current design.
+At the same revision, serial and tiled schedules agreed on both predictions across 40 layers in two reduced-width fixtures. Generation with the full checkpoint and physical signoff remain open. Use the exact commit and configuration when comparing results. The [archived reports](https://github.com/Arcadia-1/deepseek-rtl/tree/8bd8193f26f3e21f31e2cdb7b509890cf6ed1662/full/reports) and [standalone MoE results](https://github.com/Arcadia-1/deepseek-rtl/tree/8bd8193f26f3e21f31e2cdb7b509890cf6ed1662/reports) are historical. Build from source for the current design. Track [full-model validation](https://github.com/Arcadia-1/deepseek-rtl/issues/12) and [ASIC integration](https://github.com/Arcadia-1/deepseek-rtl/issues/13) separately.
 
 ## Shared-host workflow
 
@@ -40,7 +40,8 @@ make -C full ics55-logic
 ```
 
 - `verify` runs lint, structural and formal checks, native tests, both halt regressions, burst and DMA tests, reduced-width inference and standalone MoE regressions including generic gate-level replay.
-- `verify-real` downloads metadata and selected checkpoint ranges and runs the compact and burst comparisons. Both compare all 5,120 MoE outputs with the fresh standalone replay and the historical reference. The burst test reports useful bandwidth and cycle targets separately. The [burst schedule](full/hardware.md#arithmetic-and-schedule) has a theoretical compute floor of 4,915,200 clocks per native MoE layer. This excludes data delivery, scale fills and control overhead.
+- `verify-real` downloads metadata and selected checkpoint ranges and runs the compact and burst comparisons. Both compare all 5,120 MoE outputs with a freshly generated standalone replay checked against the independent bit model. The [tensor hashes](tests/fixtures/checkpoint-sha256.json) are mandatory. The burst test reports useful bandwidth and cycle targets separately. The [burst schedule](full/hardware.md#arithmetic-and-schedule) has a theoretical compute floor of 4,915,200 clocks per native MoE layer. This excludes data delivery, scale fills and control overhead.
+- [Bandwidth and batching](docs/throughput.md) covers single-stream decode, prompt processing, and proposed channel scaling. The [token tile](rtl/ds_token_tile.sv) shares weights across activation rows.
 - `make -C full prefill-structural prefill-test prefill-synth` checks the optional four-position design against the serial schedule on reduced 40-layer fixtures and produces a separate generic netlist.
 - `make -C full projection-real` compares 5,120 BF16 results from four full-width Q-A projections using the pinned BOS embedding, three cyclic variants and official layer 0 weights. It checks traffic and cycle counts within the projection only.
 - `make -C full residual-test residual-real residual-profile` checks the new arithmetic and compares CPU and DMA residual transforms on the same hardware using official BOS block 0 ranges. The two firmware images use the serial schedule to isolate this change.
@@ -61,7 +62,7 @@ make build/burst/Vds_soc_burst
 (cd .. && DS_PROFILE=1 full/build/burst/Vds_soc_burst /data/ds1214/image)
 ```
 
-Run the executable from the repository root to resolve ROM paths. For a direct command from inside `full`, use the wrapper below, which builds the executable, creates a temporary image and sets its working directory.
+Simulation builds bind the ROM source root at compile time. Rebuild after moving the checkout. For a direct command from inside `full`, use the wrapper below, which builds the executable, creates a temporary image and sets its working directory.
 
 ```sh
 DS_PROFILE=1 build/venv/bin/python deploy/run.py burst --root /data/ds1214 --prompt 'Explain sparse attention.' --new 2

@@ -6,18 +6,14 @@ import struct
 import subprocess
 import tempfile
 
+from rv32 import load_word, store
+
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def store(src, base, offset=0, width=2):
-    imm = offset & 4095
-    return ((imm >> 5) << 25 | src << 20 | base << 15 |
-            width << 12 | (imm & 31) << 7 | 0x23)
 
 
 def emit(base, offset=0):
     # lw x10, offset(base), then sw x10, 4(x1)
-    return ((offset & 4095) << 20 | base << 15 | 2 << 12 | 10 << 7 | 3, store(10,1,4))
+    return (load_word(10,base,offset), store(10,1,4))
 
 
 # The instruction stream and all loads are identical on the two tops.
