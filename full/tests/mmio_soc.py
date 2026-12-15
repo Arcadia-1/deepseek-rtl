@@ -80,6 +80,8 @@ def moe(path, bus):
     packed = scores + (scale,) + (high, push)*4
     pending = packed + bases + (expert_id,)
     bad = {
+        'native-high-bits': (native, store(2, 1, 10*4)),
+        'scale-high-bits': (scores, store(6, 1, 29*4)),
         'short-input': (native + (push,)*31, expert_id),
         'extra-input': (inputs, push),
         'missing-gate-high': (inputs + bases[:1], gate),

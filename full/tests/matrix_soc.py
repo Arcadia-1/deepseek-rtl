@@ -1,12 +1,17 @@
-"""Check fresh matrix setup at the CPU pins using two consecutive FP8 rows."""
+"""Exercise matrix setup, field truncation and first-embedding faults at the AXI pins."""
+import os
 from pathlib import Path
 import re
 import struct
+import subprocess
 import sys
 import tempfile
 
-from mmio_soc import BASE, EMIT, END, RESULT, execute
+from mmio_soc import BASE, EMIT, END, FAULT, RESULT, ROOT, execute
 from rv32 import load_word, store
+
+sys.path.insert(0, str(ROOT/'deploy'))
+from image import segments
 
 # Each weight is E4M3 1.0 with exponent scale 127. The CPU pushes 2.0
 # directly for dense and the projection DMA fetches 1.0 from work RAM.
@@ -74,7 +79,45 @@ def sweep(path, bus):
                 run(path, bus, first, second, missing=port)
         if second == 'projection':
             run(path, bus, 'dense', second, mixed=True)
+    # An older normal store must drain. A bank select with bit 7 set
+    # cannot wrap into bank zero and allow the next aperture store.
+    code = SETUP + (0x10020637, 0x08000693, MARK, store(7, 4), store(13, 1, 30*4),
+                    store(7, 12)) + UNEXPECTED
+    log = execute(path, bus, code, 'KV bank overflow', [], FAULT, writes=1)
+    if 'pos=0 layer=42 ' not in log or ' wr_work=1 ' not in log or ' rd_weight=0 ' not in log:
+        raise ValueError(f'{bus} bank fault crossed a store fence\n{log}')
     print('PASS matrix setup, stale halves, ordered handoff and traffic', bus, flush=True)
+
+
+def embedding_fault(path, bus):
+    # Use the production firmware and the real embedding descriptor ABI.
+    # Map slot one without backing bytes. A valid pointer must reach the
+    # bus and get DECERR. A malformed page must fault before any weight AR.
+    tiled = bus in ('prefill', 'stack')
+    elf = ROOT/'build'/('prefill.elf' if tiled else 'release.elf')
+    top = 'Vds_soc_axi' if bus == 'axi' else 'Vds_soc_burst'
+    lines = [f'R {0x04000000} embedding.bin', f'R {0x05800000} prompt.bin']
+    (path/'prompt.bin').write_bytes(struct.pack('<4I', 1, 1, 5120, 0))
+    for name, addr, data in segments(elf):
+        (path/name).write_bytes(data)
+        lines.append(f'R {addr} {name}')
+    (path/'axi.txt').write_text('\n'.join(lines)+'\n')
+    env = {k: v for k, v in os.environ.items() if not k.startswith('DS_')}
+    env.update(DS_LIMIT='300000', DS_TEST_RESTART='1')
+    for excess in (0, 1 << 48, 1 << 62, 1 << 63):
+        (path/'embedding.bin').write_bytes(struct.pack('<QQ', (1 << 40) | excess, 0))
+        proc = subprocess.run([ROOT/'build'/bus/top, path], cwd=ROOT.parent, env=env,
+                              text=True, capture_output=True)
+        status = FAULT if excess else 0x303
+        log = proc.stderr
+        missing = f'DECERR address={BASE} weight_reads=0'
+        if (proc.returncode != 1 or proc.stdout or
+                f'tokens=0 halted=1 status={status} trap=0' not in log or
+                f' rd_weight={0 if excess else 1} ' not in log or
+                (bus != 'axi' and ' bursts=0 beats=0 ' not in log) or
+                ('DECERR' in log if excess else missing not in log)):
+            raise ValueError(f'{bus} embedding excess {excess:#x}\n{proc.stdout}\n{log}')
+    print('PASS malformed scalar pages rejected before weight AR and legal DECERR', bus, flush=True)
 
 
 if __name__ == '__main__':
@@ -89,3 +132,5 @@ if __name__ == '__main__':
         (path/'map.cfg').write_bytes(b'\x01' + BASE.to_bytes(5, 'big') + (96).to_bytes(5, 'big'))
         for bus in sys.argv[1:]:
             sweep(path, bus)
+        for bus in sys.argv[1:]:
+            embedding_fault(path, bus)
