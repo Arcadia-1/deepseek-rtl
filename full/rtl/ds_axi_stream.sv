@@ -50,6 +50,7 @@ module ds_axi_stream #(
     logic [40:0] end_q;
     logic [39:0] length_q;
     logic illegal_q;
+    wire bad_bounds = illegal_q || end_q>{1'b0,length_q};
     wire [35:0] unused_low_extent={1'b0,remaining}+{31'b0,physical[4:0]}+36'd31;
     wire [4:0] space=5'd16-{1'b0,issue_ptr[8:5]};
     // The last shard word may have only 8, 16 or 24 mapped bytes.
@@ -102,9 +103,9 @@ module ds_axi_stream #(
             assert(int'(pending) + int'(arvalid) <= Outstanding);
             assert(fill <= 32);
             assert(!(refill && spill && head == tail));
-            if (past_active && $past(state == Stream && received && !stop_issue &&
-                                     (|rresp || rlast != end_burst)))
+            if (past_active && $past((state==Stream || state==Drain) && failed_rx))
                 assert(fault);
+            if (past_active && $past(state==Stream && bad_command)) assert(fault);
         end
     end
 `endif
@@ -153,7 +154,7 @@ module ds_axi_stream #(
                     state<=Bounds;
                 end
                 Bounds: begin
-                    if(illegal_q || end_q>{1'b0,length_q}) state<=Failed;
+                    if(bad_bounds) state<=Failed;
                     else begin
                         // Base is 32-byte aligned. Only an end in the final
                         // partial word requires a narrow transaction.
@@ -194,14 +195,24 @@ module ds_axi_stream #(
                         remaining<=remaining-{29'd0,step};
                         if(remaining=={29'd0,step}) state<=Idle;
                     end
-                    if(failed_rx || bad_command) state<=Failed;
                 end
                 // Preserve any stalled AR and drain already issued reads.
-                Drain: state<=Drain;
+                Drain: begin
+                    // Discard payloads but advance the same response geometry.
+                    // pending tracks actual RLAST, independent of expected length.
+                    if (push) begin
+                        receive_left<=receive_left-1'b1;
+                        receive_index<=receive_index+1'b1;
+                    end
+                end
                 default: state<=Failed;
             endcase
-            if(abort_stream && state!=Idle) state<=Failed;
-            else if(stop_issue && state!=Idle && state!=Failed) state<=Drain;
+            // A cancellation can never overwrite a response or command error.
+            if ((abort_stream && state!=Idle) || failed_rx ||
+                (state==Stream && bad_command)) state<=Failed;
+            else if (stop_issue && (state==Translate || state==Stream ||
+                     (state==Bounds && !bad_bounds)))
+                state<=Drain;
         end
     end
 endmodule

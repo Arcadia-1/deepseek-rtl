@@ -25,7 +25,13 @@ def main(directory, top=None):
     excluded = forbidden.intersection(types)
     if excluded:
         raise ValueError(f'{top} mapped excluded cells {sorted(excluded)}')
-    if top in ('ds_dense', 'ds_axi_stream'):
+    if directory.name == 'ics55-logic-only':
+        if not (directory / f'{top}.ports.txt').read_text().strip():
+            raise ValueError('missing logic-only port inventory')
+        unknown = set(types) - library - {'$scopeinfo'}
+        if unknown:
+            raise ValueError(f'unexpected cells after logic-only mapping: {unknown}')
+    elif top in ('ds_dense', 'ds_axi_stream', 'ds_stack_ram'):
         views = [cells(directory / f'{top}-mem-{corner}.lib') for corner in ('ss','tt','ff')]
         if any(library.intersection(view) for view in views):
             raise ValueError('provide memory-only views distinct from the standard cells')
@@ -35,8 +41,9 @@ def main(directory, top=None):
             raise ValueError(f'{top}: missing required physical memory instances')
         if not all(macros <= view for view in views):
             raise ValueError('missing memory timing view')
-        if top == 'ds_axi_stream' and sum('DFF' in name for name in types) >= 8192:
-            raise ValueError('inspect possible backlog expansion into flip-flops')
+        bits = {'ds_axi_stream':8192, 'ds_stack_ram':65536}.get(top)
+        if bits and sum('DFF' in name for name in types) >= bits:
+            raise ValueError(f'{top}: inspect possible memory expansion into flip-flops')
         print(top, 'memory instances', count, 'types', sorted(macros))
 
 

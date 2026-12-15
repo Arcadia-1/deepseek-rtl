@@ -4,11 +4,16 @@ ROM := rtl/silu.hex rtl/gate.hex
 PYTHON ?= python3
 JOBS ?= 4
 SIM := build/chip/Vds_chip
+WIDE := build/wide/Vds_chip
 
 .PHONY: all test lint smoke vectors regression checkpoint synth post prove verify rom
 all: test prove post
 verify: all checkpoint
-test: lint smoke regression
+test: lint smoke regression quant-range
+.PHONY: quant-range
+quant-range: | build
+	iverilog -g2012 -s quant_range -o build/quant-range rtl/ds_pkg.sv rtl/ds_rf.sv rtl/ds_quant.sv tests/quant_range.sv
+	vvp build/quant-range
 
 build:
 	mkdir -p $@
@@ -28,13 +33,20 @@ smoke: build/smoke
 $(SIM): $(RTL) tests/stream.cpp $(ROM) | build
 	verilator -Wall -DDS_CHECK_SRAM --cc --exe --build -j $(JOBS) --top-module ds_chip -Mdir build/chip $(RTL) "$(CURDIR)/tests/stream.cpp" >build/chip_cc.log 2>&1 || { tail -60 build/chip_cc.log; exit 1; }
 
+$(WIDE): $(RTL) tests/stream.cpp $(ROM) | build
+	verilator -Wall -DDS_CHECK_SRAM "-GWide=1'b1" -CFLAGS -DDS_WIDE --cc --exe --build -j $(JOBS) --top-module ds_chip -Mdir build/wide $(RTL) "$(CURDIR)/tests/stream.cpp" >build/wide_cc.log 2>&1 || { tail -60 build/wide_cc.log; exit 1; }
+
 vectors: | build
 	$(PYTHON) tests/vectors.py >build/vectors.log
-regression: $(SIM) vectors
+regression: $(SIM) $(WIDE) vectors
 	$(SIM) >build/regression.log && cat build/regression.log || { cat build/regression.log; exit 1; }
-checkpoint: $(SIM)
+	$(WIDE) >build/wide.log && cat build/wide.log || { cat build/wide.log; exit 1; }
+checkpoint: $(SIM) $(WIDE)
 	$(PYTHON) tests/vectors.py --checkpoint
 	$(SIM) real >build/full.log && cat build/full.log || { cat build/full.log; exit 1; }
+	$(WIDE) real >build/wide-full.log && cat build/wide-full.log || { cat build/wide-full.log; exit 1; }
+	cmp build/rtl-output.i64 build/wide-output.i64
+	cmp build/rtl-output.bf16 build/wide-output.bf16
 	$(PYTHON) tests/metrics.py
 
 synth: build/generic.v
@@ -48,7 +60,7 @@ post: build/generic.v tests/smoke.sv
 
 prove: | build
 	yosys -ql build/prove.log scripts/prove.ys >build/prove_console.log 2>&1 || { tail -40 build/prove.log; exit 1; }
-	@grep 'SAT proof finished' build/prove.log
+	@test "$$(grep -Fc 'SAT proof finished - no model found: SUCCESS!' build/prove.log)" -eq 3
 
 .PHONY: report
 report: verify

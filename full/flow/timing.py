@@ -6,9 +6,10 @@ from pathlib import Path
 import re
 
 DIR = Path(__file__).resolve().parents[1] / 'build/ics55'
-BLOCKS = ('ds_bf_round', 'ds_dot8', 'ds_quant', 'ds_swiglu',
-          'ds_stream_dma', 'ds_axi_bridge')
-MEMORY_BLOCKS = ('ds_axi_stream', 'ds_dense')
+BLOCKS = ('ds_bf_round', 'ds_dot8', 'ds_dot32', 'ds_store_queue', 'ds_quant', 'ds_swiglu',
+          'ds_stream_dma', 'ds_axi_bridge', 'ds_fp8_block', 'ds_host_output', 'ds_residual_dma')
+LOGIC_BLOCKS = ('ds_dense', 'ds_axi_stream', 'ds_wide_dma', 'ds_cpu_cache', 'ds_stack_ram')
+MEMORY_BLOCKS = ('ds_axi_stream', 'ds_dense', 'ds_stack_ram')
 
 
 def read_area(block):
@@ -26,8 +27,10 @@ def read_area(block):
     return area
 
 
-def read_case(block, corner, period, area):
+def read_case(block, corner, period, area, scope):
     text = (DIR / f'{block}-{corner}-{period}.log').read_text()
+    if re.findall(r'^DS_SCOPE (.+)$', text, re.M) != [scope]:
+        raise ValueError(f'{block}: missing or incorrect analysis scope')
     if re.search(r'Warning:|Error:|unconstrained|\[(?:ERROR|WARNING)\b', text, re.I):
         raise ValueError(f'{block}: inspect STA diagnostics')
     paths = re.findall(r'Path Type: (max|min)', text)
@@ -51,30 +54,46 @@ def read_case(block, corner, period, area):
         raise ValueError(f'{block}: invalid power report')
     passed = (all(label == 'MET' for _, label in slacks) and
               min(setup, hold, tns, hold_tns) >= 0 and not any(violations.values()))
-    return dict(block=block, corner=corner, MHz=1000 // period, setup_ns=setup,
+    return dict(scope=scope, logic_only=scope=='logic-only', block=block, corner=corner, MHz=1000 // period, setup_ns=setup,
                 hold_ns=hold, setup_tns_ns=tns, hold_tns_ns=hold_tns, cell_area=area,
                 leakage_W=power[2], total_W=power[3],
                 status='PASS' if passed else 'FAIL', **violations)
 
 
 def main():
+    global DIR
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--require', type=int, choices=(100, 250, 500), default=100)
     parser.add_argument('--dense', action='store_true', help='require all 32-lane dense macro cases')
+    parser.add_argument('--stack', action='store_true', help='require private stack macro cases')
     parser.add_argument('--stream', action='store_true', help='require AXI stream backlog macro cases')
+    parser.add_argument('--logic-only', action='store_true', help='only use isolated memory-cut logs')
     args = parser.parse_args()
+    scope = 'logic-only' if args.logic_only else 'blocks'
+    if args.logic_only:
+        if args.dense or args.stream or args.stack:
+            parser.error('logic-only reports cannot qualify SRAM adapters')
+        DIR = DIR.with_name('ics55-logic-only')
+    print('Analysis scope:', scope)
+    for sinks in (8, 24):
+        control = (DIR / f'fanout-{sinks}.log').read_text()
+        counts = re.findall(r'^DS_FANOUT_CONTROL (\d+)$', control, re.M)
+        if len(counts) != 1 or (int(counts[0]) > 0) != (sinks > 16):
+            raise ValueError('fanout control did not establish a working constraint')
     # Do not reuse residual logs from a previous run with different adapters.
     blocks = (DIR / 'completed-blocks.txt').read_text().split()
-    if (len(set(blocks)) != len(blocks) or not set(BLOCKS) <= set(blocks) or
-            set(blocks) - set(BLOCKS + MEMORY_BLOCKS)):
+    required_blocks = LOGIC_BLOCKS if args.logic_only else BLOCKS
+    allowed = LOGIC_BLOCKS if args.logic_only else BLOCKS + MEMORY_BLOCKS
+    if (len(set(blocks)) != len(blocks) or not set(required_blocks) <= set(blocks) or
+            set(blocks) - set(allowed)):
         raise ValueError('unexpected or incomplete ICsprout55 block list')
-    for name, required in zip(MEMORY_BLOCKS, (args.stream, args.dense)):
+    for name, required in zip(MEMORY_BLOCKS, (args.stream, args.dense, args.stack)):
         if name not in blocks:
             if required:
                 raise SystemExit(f'{name} requires a completed run with authorized macro views')
             print(f'SKIPPED {name} without macro views. Reporting partial block timing only.')
     areas = {block: read_area(block) for block in blocks}
-    rows = [read_case(block, corner, period, areas[block]) for block in blocks
+    rows = [read_case(block, corner, period, areas[block], scope) for block in blocks
             for corner in ('ss', 'tt', 'ff') for period in (10, 4, 2)]
     with (DIR / 'timing.csv').open('w') as f:
         writer = csv.DictWriter(f, fieldnames=rows[0], lineterminator='\n')
@@ -88,7 +107,7 @@ def main():
             print('FAIL', r['block'], r['corner'], 'setup', r['setup_ns'], 'hold', r['hold_ns'],
                   {k: v for k, v in r.items() if k.endswith('_violations') and v})
     if any(r['status'] != 'PASS' and r['MHz'] <= args.require for r in rows):
-        raise SystemExit(f'ICsprout55 pre-layout timing failed at or below {args.require} MHz')
+        raise SystemExit(f'ICsprout55 {scope} pre-layout timing failed at or below {args.require} MHz')
 
 
 if __name__ == '__main__':

@@ -2,7 +2,7 @@
 `timescale 1ns/1ps
 module axi_bridge_test;
     localparam [39:0] BASE=40'h0800000000, END48=40'h7ed00f6df0;
-    reg clk=0, rst_n=0, ram_valid=0, weight_valid=0;
+    reg clk=0, rst_n=0, ram_valid=0, ram_instr=0, weight_valid=0;
     always #5 clk=~clk;
     reg [34:0] ram_addr;
     reg [31:0] ram_wdata;
@@ -10,7 +10,7 @@ module axi_bridge_test;
     reg [47:0] weight_addr;
     reg [3:0] weight_bytes=8;
     wire ram_ready, weight_ready;
-    wire [31:0] ram_rdata;
+    wire [63:0] ram_rdata;
     wire [63:0] weight_data;
     wire [2:0] fault;
     wire [39:0] m_axi_awaddr,m_axi_araddr;
@@ -105,6 +105,19 @@ module axi_bridge_test;
         weight_addr={8'd1,40'd0}; stream_slot=65; tick();
         if(!mapped || stream_mapped || base!==BASE)$fatal(1,"invalid burst slot");
         $display("PASS concurrent independent shard lookups");
+        // The instruction hint belongs to the sampled request. Changing
+        // the current CPU hint cannot change an offered address.
+        ram_valid=1; ram_addr='h10004; ram_instr=1; ram_strb=0; tick();
+        ram_instr=0;
+        repeat(4) begin
+            if(!m_axi_arvalid || m_axi_arprot!==4 || m_axi_araddr!=='h10000)
+                $fatal(1,"instruction AR protection changed");
+            tick();
+        end
+        m_axi_arready=1; tick(); m_axi_arready=0;
+        m_axi_rvalid=1; m_axi_rdata=64'hfeed1234; tick(); m_axi_rvalid=0;
+        if(!ram_ready || ram_rdata!==64'hfeed1234)$fatal(1,"instruction refill");
+        ram_valid=0; tick();
         // Stop before or on the first response of a split read. Keep
         // the already offered AR stable and never acknowledge half a word.
         for(i=0;i<2;i=i+1)begin
@@ -131,7 +144,7 @@ module axi_bridge_test;
         $display("PASS stopped split reads and independently stalled write drain");
         reset_bus();
         for(i=0;i<8;i=i+1)begin
-            weight_valid=1; weight_addr={8'd1,40'hff8}+i; tick();
+            ram_instr=1; weight_valid=1; weight_addr={8'd1,40'hff8}+i; tick(); ram_instr=0;
             read_beat(BASE+'hff8,64'h0706050403020100,0);
             if(i!=0)read_beat(BASE+'h1000,64'h0f0e0d0c0b0a0908,0);
             if(!weight_ready || weight_data!==64'(128'h0f0e0d0c0b0a09080706050403020100>>(8*i)))$fatal(1,"shift");
@@ -146,7 +159,7 @@ module axi_bridge_test;
         weight_bytes=1; weight_valid=1; weight_addr={8'd48,40'd101537926639};
         ram_valid=1; ram_addr=35'h400000004; ram_strb=0; tick();
         read_beat(40'h0400000000,64'hdecafbad12345678,0);
-        if(!ram_ready || weight_ready || ram_rdata!==32'hdecafbad)$fatal(1,"RAM arbitration");
+        if(!ram_ready || weight_ready || ram_rdata!==64'hdecafbad12345678)$fatal(1,"RAM arbitration");
         tick(); tick();
         read_beat(END48-8,64'hfa00000000000000,0);
         if(!weight_ready || ram_ready || weight_data!==64'hfa)$fatal(1,"EOF arbitration");

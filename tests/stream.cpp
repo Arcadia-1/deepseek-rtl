@@ -56,7 +56,11 @@ static void run(Vds_chip& d, const std::string& path, bool stalls,
     file.read(reinterpret_cast<char*>(bytes.data()),bytes.size());
     check(file.good() && file.peek()==EOF,"bad file length");
     if (fault==1) bytes[384*9]=0xff;                  // activation NaN
-    if (fault==2) bytes[(pre+1)*9+8]++;              // inconsistent scale
+#ifdef DS_WIDE
+    if (fault==2) bytes[385*9+8]++;                  // inconsistent host X scale
+#else
+    if (fault==2) bytes[(pre+1)*9+8]++;              // inconsistent weight scale
+#endif
     if (fault==3) std::memset(bytes.data(),0,384*9); // zero score sum
     if (fault==4) bytes[pre*9+8]=255;                // invalid UE8M0
     if (fault==5) for (int i=0;i<4;++i) bytes[(pre+i)*9+8]=254;
@@ -69,6 +73,7 @@ static void run(Vds_chip& d, const std::string& path, bool stalls,
     d.host_gate=!native;
     command(d,h/32,f/32);
     uint32_t cycles=0, sent=0, received=0, dispatch=0;
+    unsigned stride=1, packets=0;
     unsigned matrix_start=0, matrix_cycles=0;
     bool req_held=false,out_held=false;
     unsigned last_id=0,last_coeff=0;
@@ -80,8 +85,47 @@ static void run(Vds_chip& d, const std::string& path, bool stalls,
         uint32_t r=stalls ? bits() : ~0u;
         if (!d.in_valid && sent<allowed && (r&7)) {
             d.in_valid=1;
+#ifdef DS_WIDE
+            // sent counts legacy groups of eight, even when the bus
+            // consumes two scale groups. Reorder rows, never recompute results.
+            uint8_t payload[32]={};
+            stride=1;
+            d.in_scale=0;
+            if (sent<pre) {
+                if (native && sent>=h) {
+                    stride=4;
+                    for (unsigned i=0;i<4;i++)
+                        std::memcpy(payload+i*2,bytes.data()+9*(sent+i),2);
+                    std::memcpy(payload+8,bytes.data()+9*(sent+3)+4,4);
+                } else {
+                    std::memcpy(payload,bytes.data()+9*sent,8);
+                    d.in_scale=bytes[9*sent+8];
+                }
+            } else {
+                unsigned offset=(sent-pre)%per;
+                const bool shared=dispatch==7;
+                const bool down=offset>=2*h*f/8;
+                const unsigned k=down ? f : h;
+                stride=shared || (k%64) ? 4 : 8;
+                if (!down) {
+                    const unsigned row=offset/(h/8);
+                    // Each 64-row tile has 32 W1 then 32 W3 projections.
+                    const unsigned old_row=(row/64)*64+2*(row%32)+(row%64)/32;
+                    offset=old_row*(h/8)+offset%(h/8);
+                }
+                const unsigned start=pre+(dispatch-1)*per+offset;
+                const unsigned n=shared ? 8 : 4;
+                for (unsigned i=0;i<stride;i++) {
+                    const auto* packet=bytes.data()+9*(start+i);
+                    std::memcpy(payload+i*n,packet,n);
+                    if (!(i%4)) d.in_scale|=unsigned(packet[8])<<(8*(i/4));
+                }
+            }
+            std::memcpy(&d.in_data[0],payload,32);
+#else
             std::memcpy(&d.in_data,bytes.data()+9*sent,8);
             d.in_scale=bytes[9*sent+8];
+#endif
         }
         d.req_ready=(r>>3)&1;
         d.out_ready=(r>>4)&1;
@@ -101,7 +145,10 @@ static void run(Vds_chip& d, const std::string& path, bool stalls,
             }
             ++dispatch; matrix_start=cycles;
         }
-        if(accepted && dispatch && sent+1==allowed)matrix_cycles+=cycles-matrix_start;
+        if (accepted && dispatch) {
+            ++packets;
+            if (sent+stride==allowed) matrix_cycles+=cycles-matrix_start;
+        }
         if (d.out_valid && d.out_ready) {
             check(received<h && dispatch==7,"unexpected row");
             int64_t got=static_cast<int64_t>(d.out_data);
@@ -114,8 +161,8 @@ static void run(Vds_chip& d, const std::string& path, bool stalls,
             observed[received++]=got;
         }
         tick(d);
-        if (accepted) { ++sent; d.in_valid=0; }
-        if (fault==-1 && sent==pre+per+13) {
+        if (accepted) { sent+=stride; d.in_valid=0; }
+        if (fault==-1 && sent>=pre+per+13) {
             reset(d); std::puts("PASS reset during second expert"); return;
         }
     }
@@ -130,14 +177,14 @@ static void run(Vds_chip& d, const std::string& path, bool stalls,
                     path.c_str(),h,f,dispatch,sent,received,cycles,stalls);
     }
     if (!save.empty()) {
-        double active=double(per)*7/matrix_cycles;
+        double active=double(packets)/matrix_cycles;
         check(active>=0.95,"MoE active-cycle ratio below 95 percent");
         std::printf("Matrix intake active=%u window=%u utilization=%.6f (all experts, no external stalls)\n",
-                    per*7,matrix_cycles,active);
+                    packets,matrix_cycles,active);
         std::ofstream out(save,std::ios::binary);
         out.write(reinterpret_cast<const char*>(observed.data()),8*h);
         check(out.good(),"failed to store output");
-        std::ofstream words("build/rtl-output.bf16",std::ios::binary);
+        std::ofstream words(save.substr(0,save.size()-3)+"bf16",std::ios::binary);
         words.write(reinterpret_cast<const char*>(actual_bf.data()),2*h);
         check(words.good(),"failed to store BF16");
     }
@@ -149,7 +196,11 @@ int main(int argc,char** argv) try {
     Vds_chip d;
     reset(d);
     if (argc==2 && std::string(argv[1])=="real") {
+#ifdef DS_WIDE
+        run(d,"build/real.bin",false,0,"build/wide-output.i64");
+#else
         run(d,"build/real.bin",false,0,"build/rtl-output.i64");
+#endif
     } else {
         illegal(d);
         for (int fault : {-1,1,2,3,4,5}) run(d,"build/v0.bin",true,fault);

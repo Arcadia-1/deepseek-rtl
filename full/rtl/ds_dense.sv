@@ -1,7 +1,8 @@
 // One 64 or 256-bit weight beat per accepted transfer. The 1214 graph uses K
 // divisible by 32. Each lane forms an exact product before Q40.56 alignment.
 module ds_dense #(
-    parameter integer Lanes = ds_pkg::DenseLanes
+    parameter integer Lanes = ds_pkg::DenseLanes,
+    parameter integer MaxK = 32768
 ) (
     input logic clk,
     input logic rst_n,
@@ -43,6 +44,8 @@ module ds_dense #(
     logic signed [95:0] acc;
     wire fp8 = fmt == 2;
     localparam integer BankBits = $clog2(Lanes);
+    localparam integer VectorBits = $clog2(MaxK/Lanes);
+    localparam integer ScaleBits = $clog2(MaxK/32);
     localparam integer Groups = Lanes/8;
     localparam integer Stages = Lanes==32 ? 7 : 5;
     wire [5:0] lanes = fp8 ? 6'(Lanes) : fmt == 1 ? 6'(Lanes / 2) : 6'(Lanes / 4);
@@ -71,18 +74,18 @@ module ds_dense #(
     wire [14:BankBits] rd_col = take ? (last ? 0 : next_col[14:BankBits]) : col[14:BankBits];
     wire [16*Lanes-1:0] vec;
     wire push_x = state == IDLE && push && !start;
-    wire load_x = push_x && !wr[15];
+    wire load_x = push_x && wr < 16'(MaxK);
     for (genvar b = 0; b < Groups; b = b + 1) begin : bank
         wire write_bank = load_x && (int'(wr[BankBits-1:0]) >> 3)==b;
         ds_sram_sp #(
             .Width(128),
             .WordBits(16),
-            .Depth(32768/Lanes)
+            .Depth(MaxK/Lanes)
         ) vector_bank (
             .clk(clk),
             .en (rst_n && (write_bank || (state == IDLE && start) || take)),
             .mask(write_bank ? (8'b1 << wr[2:0]) : 8'd0),
-            .addr(write_bank ? wr[14:BankBits] : rd_col),
+            .addr(VectorBits'(write_bank ? wr[14:BankBits] : rd_col)),
             .wd ({8{x}}),
             .rd (vec[128*b+:128])
         );
@@ -100,7 +103,7 @@ module ds_dense #(
     wire write_scale = packed_scales ? take && fill && fp8 : state == SCALE && ready;
     ds_sram_sp #(
         .Width(8),
-        .Depth(1024)
+        .Depth(MaxK/32)
     ) scale_bank (
         .clk(clk),
         // Prefetch scale zero when retiring a row, including after a
@@ -108,7 +111,7 @@ module ds_dense #(
         .en (rst_n && (write_scale || (fp8 && !fill && take) ||
                        (fp8 && valid && consume && !(&row[4:0])))),
         .mask(write_scale),
-        .addr(write_scale ? col[14:5] : rd_col[14:5]),
+        .addr(ScaleBits'(write_scale ? col[14:5] : rd_col[14:5])),
         .wd (packed_scales ? fetched_scale : data[7:0]),
         .rd (cached_scale)
     );
@@ -131,9 +134,10 @@ module ds_dense #(
         // The upper half is FP8-only, and only the first quarter takes FP32.
         wire [15:0] a;
         wire [7:0] code = data[8*i+:8];
-        wire [7:0] ma = {1'b1, a[6:0]};
+        wire [7:0] ma = {|a[14:7], a[6:0]};
         wire [3:0] sig8 = {|code[6:3], code[2:0]};
         wire [31:23] w;
+        wire weight_nonzero;
         wire [31:0] product;
         if (i < Lanes/4) begin : all_formats
             wire [1:0] quarter = col[BankBits-1-:2];
@@ -141,28 +145,34 @@ module ds_dense #(
             wire [31:16] hi = fmt == 1 ? data[16*i+:16] : data[32*i+16+:16];
             assign w = hi[31:23];
             wire [15:0] low = fmt == 1 ? 16'd0 : data[32*i+:16];
-            wire [23:0] mb = fp8 ? {20'd0, sig8} : {1'b1, hi[22:16], low};
+            wire [23:0] mb = fp8 ? {20'd0, sig8} : {|hi[30:23], hi[22:16], low};
+            assign weight_nonzero = |mb;
             assign product = ma * mb;
         end else if (i < Lanes/2) begin : short_formats
             assign a = col[BankBits-1] ? vec[16*(i+Lanes/2)+:16] : vec[16*i+:16];
             wire [31:16] hi = data[16*i+:16];
             assign w = hi[31:23];
-            wire [7:0] mb = fp8 ? {4'd0, sig8} : {1'b1, hi[22:16]};
+            wire [7:0] mb = fp8 ? {4'd0, sig8} : {|hi[30:23], hi[22:16]};
+            assign weight_nonzero = |mb;
             wire [15:0] short_product = ma * mb;
             assign product = fp8 ? {16'd0, short_product} : {short_product, 16'd0};
         end else begin : fp8_only
             assign a = vec[16*i+:16];
             assign w = 0;
+            assign weight_nonzero = |sig8;
             assign product = ma * sig8;
         end
-        wire [10:0] ex = {3'b0, a[14:7]};
+        // A subnormal has no hidden one and uses the exponent of
+        // the smallest normal. Its product can still reach the accumulator.
+        wire [10:0] ex = |a[14:7] ? {3'b0, a[14:7]} : 11'd1;
+        wire [10:0] wide_exp = |w[30:23] ? {3'b0, w[30:23]} : 11'd1;
         wire [10:0] ew = code[6:3] == 0 ? 11'd1 : {7'd0, code[6:3]};
         wire signed [10:0] s = fp8 ? $signed(
             ex + ew + {3'b0, scale} - 11'd215
         ) : $signed(
-            ex + {3'b0, w[30:23]} - 11'd228
+            ex + wide_exp - 11'd228
         );
-        wire nz = |a[14:7] && (fp8 ? (|code[6:0]) : (|w[30:23]));
+        wire nz = (|ma) && weight_nonzero;
         assign invalid[i]=active && ((&a[14:7]) || (fp8 ? (&code[6:0]) : (&w[30:23])) ||
                                       (nz && s>(fp8 ? 83 : 63)));
         logic [31:0] prod;
@@ -203,6 +213,9 @@ module ds_dense #(
         assign beat_sum={{2{oct_sum[0][98]}},oct_sum[0]};
     end
     wire signed [101:0] total = beat_sum + $signed({{6{acc[95]}}, acc});
+    wire invalid_scale = state==SCALE && ready && data[7:0]==255;
+    wire invalid_input = take && (|invalid || (packed_scales && fp8 && scale==255));
+    wire overflow = pipe[Stages-1] && total[101:96] != {6{total[95]}};
     // Q40.56 to binary32 with round-to-nearest-even.
     logic [95:0] magnitude, normalized;
     logic [6:0] exponent;
@@ -225,15 +238,18 @@ module ds_dense #(
             col <= 0;
             fault <= 0;
             pipe <= 0;
+        end else if (invalid_scale || invalid_input || overflow) begin
+            // Terminate the local producer. The SoC blocks new commands
+            // and its AXI bridges retain ownership of outstanding traffic.
+            fault <= 1;
+            state <= IDLE;
+            pipe <= 0;
         end else begin
             pipe <= {pipe[Stages-2:0], take};
             // Keep an overflow sentinel until start. No excess push can
             // overwrite vector zero or wrap back to a legal K.
-            if (push_x && wr <= 16'd32768) wr <= wr + 1'b1;
-            if (pipe[Stages-1]) begin
-                acc <= total[95:0];
-                if (total[101:96] != {6{total[95]}}) fault <= 1;
-            end
+            if (push_x && wr <= 16'(MaxK)) wr <= wr + 1'b1;
+            if (pipe[Stages-1]) acc <= total[95:0];
             case (state)
                 IDLE:
                 if (start) begin
@@ -244,21 +260,16 @@ module ds_dense #(
                     acc <= 0;
                     ptr <= weights;
                     srow <= scales;
-                    if(push || fmt==3 || nrows==0 || width_k==0 || width_k>32768 ||
+                    if(push || fmt==3 || nrows==0 || width_k==0 || width_k>16'(MaxK) ||
                        width_k[4:0]!=0 || wr!=width_k) begin
                         fault <= 1;
                         state <= IDLE;
                     end else if (fp8) state <= SCALE;
                     else state <= WEIGHT;
                 end
-                SCALE:
-                if (ready) begin
-                    state <= WEIGHT;
-                    if (data[7:0] == 255) fault <= 1;
-                end
+                SCALE: if (ready) state <= WEIGHT;
                 WEIGHT:
                 if (ready) begin
-                    if (|invalid || (packed_scales && fp8 && scale==255)) fault <= 1;
                     ptr <= ptr + 48'(Lanes);
                     col <= last ? 15'd0 : next_col[14:0];
                     if (last) state <= DRAIN;
@@ -285,7 +296,8 @@ module ds_dense #(
                     row <= row + 1'b1;
                     if (&row[4:0]) srow <= srow + {37'd0, width_k[15:5]};
                     if (row + 1'b1 >= nrows) state <= IDLE;
-                    else state <= fp8 && (&row[4:0]) ? SCALE : WEIGHT;
+                    else if (fp8 && (&row[4:0])) state <= SCALE;
+                    else state <= WEIGHT;
                 end
                 default: begin
                     state <= IDLE;

@@ -37,9 +37,10 @@ module ds_soc_axi #(
     input logic m_axi_rvalid,
     output logic m_axi_rready
 );
-    wire ram_valid, ram_ready, weight_valid, weight_ready;
+    wire ram_valid, ram_instr, ram_ready, weight_valid, weight_ready;
     wire [34:0] ram_addr;
-    wire [31:0] ram_wdata, ram_rdata;
+    wire [31:0] ram_wdata;
+    wire [63:0] ram_rdata;
     wire [3:0] ram_strb;
     wire [5:0] weight_bytes;
     wire [47:0] weight_addr;
@@ -51,13 +52,21 @@ module ds_soc_axi #(
     wire [39:0] base, length;
     wire  bad = |fault || cfg_error;
     logic core_rst_n;
-    wire  clear = fault_clear && quiescent && (bad || core_halted || trap);
+    wire [31:0] core_id, core_progress;
+    wire held, core_ready;
+    wire  clear = fault_clear && !held && quiescent && (bad || core_halted || trap);
     assign fault_irq = bad || (core_rst_n && (trap || (core_halted && |core_status)));
     assign halted = bad || (core_rst_n && core_halted);
     assign status=cfg_error ? 32'h306 : |fault ? (32'h300 | {29'b0,fault}) :
                   core_rst_n ? core_status : 32'd0;
     wire issue = core_rst_n && !bad && !core_halted && !trap;
-    assign token_valid = issue && core_valid;
+    ds_host_output host (
+        .clk(clk), .rst_n(rst_n), .clear(clear), .core_rst_n(core_rst_n), .issue(issue),
+        .core_id(core_id), .core_progress(core_progress), .core_valid(core_valid),
+        .core_ready(core_ready), .held(held),
+        .token_id(token_id), .token_valid(token_valid), .token_ready(token_ready),
+        .progress(progress)
+    );
     // Synchronous reset input. Register distribution, including soft restart.
     always_ff @(posedge clk) core_rst_n <= rst_n && running && !bad && !clear;
 
@@ -81,10 +90,11 @@ module ds_soc_axi #(
         .length(length)
     );
     ds_soc #(
+        .Line64(1'b1),
         .CacheBits (CacheBits),
         .DenseLanes(8)
     ) core (
-        .rst_n(core_rst_n),
+        .rst_n(rst_n && core_rst_n),
         .halted(core_halted),
         .status(core_status),
         .token_valid(core_valid),
@@ -92,6 +102,7 @@ module ds_soc_axi #(
         .ram_valid(ram_valid),
         .ram_ready(ram_ready),
         .ram_addr(ram_addr),
+        .ram_instr(ram_instr),
         .ram_wdata(ram_wdata),
         .ram_strb(ram_strb),
         .ram_rdata(ram_rdata),
@@ -101,9 +112,9 @@ module ds_soc_axi #(
         .weight_span(),
         .weight_data(weight_data),
         .weight_bytes(weight_bytes),
-        .token_id(token_id),
-        .token_ready(token_ready),
-        .progress(progress),
+        .token_id(core_id),
+        .token_ready(core_ready),
+        .progress(core_progress),
         .trap(trap)
     );
     ds_axi_bridge memory (
@@ -111,6 +122,7 @@ module ds_soc_axi #(
         .ram_valid(ram_valid && issue),
         .ram_ready(ram_ready),
         .ram_addr(ram_addr),
+        .ram_instr(ram_instr),
         .ram_wdata(ram_wdata),
         .ram_strb(ram_strb),
         .ram_rdata(ram_rdata),

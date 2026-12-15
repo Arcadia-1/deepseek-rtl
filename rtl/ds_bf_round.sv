@@ -17,6 +17,9 @@ module ds_bf_round (
     wire inc = aligned[55] && (|aligned[54:0] || aligned[56]);
     wire [8:0] mant = {1'b0, aligned[63:56]} + {8'd0, inc};
     logic [8:0] sig;
+    // Positive 2^39 is the only BF16 rounding result outside signed Q40.24.
+    // Clamp both outputs to the largest common positive representation.
+    wire saturate = !sign_pipe[1] && lead==62 && mant[8];
     wire [7:0] exponent = 8'd103 + {2'b0, lead} + {7'b0, mant[8]};
 
     always_ff @(posedge clk) begin
@@ -34,9 +37,10 @@ module ds_bf_round (
             aligned <= mag << (6'd63 - pos);
         end
         if (pipe[1]) begin
-            sig <= mant;
+            sig <= saturate ? 9'd255 : mant;
             exp_q <= lead;
-            encoding <= aligned == 0 ? 0 : {sign_pipe[1], exponent, mant[6:0]};
+            encoding <= aligned == 0 ? 0 : saturate ? 16'h52ff :
+                        {sign_pipe[1], exponent, mant[6:0]};
         end
         if (pipe[2]) begin
             restored<=exp_q>=7 ? {55'd0,sig}<<(exp_q-6'd7) : {55'd0,sig}>>(6'd7-exp_q);
