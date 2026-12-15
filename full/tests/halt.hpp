@@ -80,6 +80,30 @@ static int halt_test(){
         cases.push_back({store(p,2,0),partial});
         cases.push_back({store(p,2,1),partial});
     }
+    // Emit a full RV32 word into x3, then store it. On an allowed field
+    // the next instruction must report that word through the halt port.
+    // On rejection that instruction would instead issue a forbidden store.
+    const auto field=[&](unsigned p,uint32_t word,bool allowed){
+        const uint32_t upper=((word+0x800u)&0xfffff000u)|0x1b7u;
+        const uint32_t lower=(word<<20)|0x18193u;
+        cases.push_back({store(p,3),allowed?word:access_fault,allowed,upper,lower});
+    };
+    const auto reserved=[&](unsigned p,uint32_t valid,uint32_t mask){
+        field(p,valid,true);
+        for(unsigned bit=0;bit<32;bit++)
+            if(mask & (1u<<bit))field(p,valid|(1u<<bit),false);
+    };
+    reserved(0,0x1ffff,0xfffe0000);   // scalar page
+    reserved(4,0xbf80,0xffff0000);    // BF16 dense activation
+    reserved(6,32,0xffff0000);        // K
+    reserved(7,0x0203ffff,0xfcfc0000); // FP8 and 18-bit row count
+    reserved(9,0x10101,0xfffe0000);   // bypass H=F=32
+    reserved(30,127,0xffffff80);      // last physical bank
+    field(30,128,false);              // must never select bank zero
+    for(unsigned p=16;p<=26;p+=2){
+        field(p,0xffffffff,true);
+        reserved(p+1,0xffff,0xffff0000);
+    }
     cases.push_back({load(1),0,true});
     cases.push_back({load(15),0,true});
     cases.push_back({load(31),wide?1u:0u,true});
@@ -185,6 +209,7 @@ static int halt_test(){
         } catch(const std::exception &e){
             std::ostringstream detail;
             detail<<e.what()<<std::hex<<" (instruction 0x"<<test.instruction
+                  <<", setup 0x"<<test.setup<<" 0x"<<test.setup2
                   <<", expected 0x"<<test.status<<", status 0x"<<t.status
                   <<", progress 0x"<<t.progress<<")";
             throw std::runtime_error(detail.str());

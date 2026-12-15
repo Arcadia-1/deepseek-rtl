@@ -109,11 +109,11 @@ $(BURST): $(RTL) $(ROM) sim/axi.cpp sim/layer_trace.hpp tests/halt.hpp | build
 matrix-proof: | build
 	yosys -ql build/matrix-proof.log tests/matrix_contract.ys
 	@test "$$(grep -Fc 'SAT proof finished - no model found: SUCCESS!' build/matrix-proof.log)" -eq 1
-	@test "$$(grep -Fc 'SAT solving finished - model found:' build/matrix-proof.log)" -eq 1
+	@test "$$(grep -Fc 'SAT solving finished - model found:' build/matrix-proof.log)" -eq 2
 moe-mmio-test: | build
 	iverilog -g2012 -s moe_mmio_test -o build/moe-mmio ../rtl/ds_pkg.sv rtl/ds_moe_mmio.sv tests/moe_mmio.sv
 	vvp build/moe-mmio
-mmio-test: moe-mmio-test matrix-proof halt-test
+mmio-test: moe-mmio-test matrix-proof halt-test build/release.elf
 	$(PYTHON) tests/mmio_soc.py
 	$(PYTHON) tests/matrix_soc.py axi burst
 halt-test: $(AXI) $(BURST)

@@ -1,11 +1,11 @@
 // The CPU may wait for a DMA drain or an engine handshake on any step.
 // Exercise actual production limits without instantiating a model image.
 module moe_mmio_test;
-    logic clk, rst_n, idle, store, commit, host_gate, shared_id, fp8;
+    logic clk, rst_n, idle, store, commit, shared_id, fp8;
     logic [5:0] port;
-    logic [7:0] hidden_blocks;
+    logic [31:0] wdata;
     logic [9:0] packed_words;
-    wire shared, bad_order, bad_matrix;
+    wire shared, bad_order, bad_matrix, bad_payload;
     ds_moe_mmio dut (.*);
 
     task automatic tick;
@@ -21,7 +21,7 @@ module moe_mmio_test;
             commit = 0;
             repeat (2) begin
                 tick();
-                if (bad_order !== reject || bad_matrix !== 0)
+                if (bad_order !== reject || bad_matrix !== 0 || bad_payload !== 0)
                     $fatal(1, "port %0d store %0d expected reject %0d", index, write_op, reject);
             end
             commit = !reject;
@@ -37,12 +37,29 @@ module moe_mmio_test;
             commit = 0;
             repeat (3) begin
                 tick();
-                if (bad_order !== 0 || bad_matrix !== reject)
+                if (bad_order !== 0 || bad_matrix !== reject || bad_payload !== 0)
                     $fatal(1,"matrix port %0d expected reject %0d",index,reject);
             end
             commit = !reject;
             tick();
             commit = 0;
+        end
+    endtask
+
+    // Keep commit low while a malformed field is presented. The immediately
+    // following legal transaction must still see the original transfer count.
+    task automatic malformed(input [5:0] index, input [31:0] word);
+        begin
+            port=index;
+            store=1;
+            wdata=word;
+            commit=0;
+            repeat (3) begin
+                tick();
+                if (bad_payload !== 1 || bad_order !== 0 || bad_matrix !== 0)
+                    $fatal(1,"missing field rejection port %0d word %h",index,word);
+            end
+            wdata=0;
         end
     endtask
 
@@ -95,9 +112,9 @@ module moe_mmio_test;
     task automatic start(input [7:0] blocks, input bit bypass);
         begin
             idle = 1;
-            host_gate = bypass;
-            hidden_blocks = blocks;
+            wdata = {15'd0,bypass,8'd1,blocks};
             access(9,1,0);
+            wdata = 0;
             idle = 0;
             packed_words = {blocks,2'b00};
             access(9,1,1);
@@ -147,6 +164,7 @@ module moe_mmio_test;
         integer n;
         begin
             start(blocks,0);
+            for (n=16; n<32; n=n+1) malformed(10,(32'd1<<n)|32'h3f80);
             for (n=0; n<blocks*32; n=n+1) access(10,1,0);
             access(10,1,1);
             access(31,0,0);
@@ -184,8 +202,11 @@ module moe_mmio_test;
             start(blocks,1);
             for (n=0; n<384; n=n+1) begin
                 access(10,1,1);
+                wdata=32'hffffffff;
                 access(28,1,0);
+                wdata=32'h80010000;
                 access(10,1,0);
+                wdata=0;
             end
             for (n=0; n<blocks*4; n=n+1) begin
                 access(12,0,1);
@@ -193,9 +214,14 @@ module moe_mmio_test;
                 access(28,1,0);
                 if (n%4==0) begin
                     access(10,1,1);
+                    if (n==0)
+                        for (integer b=8; b<32; b=b+1) malformed(29,32'd1<<b);
+                    wdata=32'hfe;
                     access(29,1,0);
                 end else access(29,1,1);
+                wdata=32'h81828384;
                 access(10,1,0);
+                wdata=0;
             end
             dispatch();
         end
@@ -203,7 +229,7 @@ module moe_mmio_test;
 
     initial begin
         clk=0; rst_n=0; commit=0; idle=1; store=0; port=0;
-        shared_id=0; host_gate=0; hidden_blocks=0; packed_words=0; fp8=0;
+        shared_id=0; wdata=0; packed_words=0; fp8=0;
         tick();
         rst_n=1;
         matrix_case();
@@ -220,6 +246,7 @@ module moe_mmio_test;
         start(1,1);
         access(10,1,1);
         if (shared !== 0) $fatal(1, "stale shared expert");
+        $display("PASS MMIO field widths, native BF16 and full-width bypass words");
         $display("PASS matrix descriptor freshness, manual input exclusion and reset");
         $display("PASS MoE MMIO sequencing, stalled commits, fresh descriptors and restart");
         $finish;

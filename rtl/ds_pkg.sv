@@ -6,11 +6,12 @@ package ds_pkg;
     localparam integer CacheIndexBits = 12;
     localparam integer DenseLanes = 8;
     localparam integer WeightBits = 64;
-    localparam logic [5:0] TokenPort = 1, HaltPort = 2, DensePush = 4, DenseStart = 5,
+    localparam logic [5:0] WeightPage = 0, TokenPort = 1, HaltPort = 2, ProgressPort = 3,
+        DensePush = 4, DenseStart = 5,
         DenseWidth = 6, DenseShape = 7, DenseResult = 8,
         MoeStart = 9, MoePush = 10, GateStart = 11,
         ExpertId = 12, ExpertStart = 13, MoeResult = 14, EngineStatus = 15,
-        FirstBase = 16, LastBase = 27, GateHigh = 28, GateScale = 29, GateTable = 31,
+        FirstBase = 16, LastBase = 27, GateHigh = 28, GateScale = 29, KvBank = 30, GateTable = 31,
         ProjectionSrc = 32, ProjectionLaunch = 40,
         MixCoeff = 41, DotStart = 45, DotCapacity = 46;
     localparam logic [31:0] AccessFault = 32'h126;

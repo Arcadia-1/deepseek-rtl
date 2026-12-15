@@ -8,6 +8,7 @@ opt
 select -assert-count 1 ds_moe_mmio/i:commit
 select -assert-count 1 ds_moe_mmio/o:bad_order
 select -assert-count 1 ds_moe_mmio/o:bad_matrix
+select -assert-count 1 ds_moe_mmio/o:bad_payload
 select -assert-none ds_moe_mmio/i:commit %coe* ds_moe_mmio/o:* %i
 select -assert-none ds_wide_dma/t:$mul
 select -assert-count 1 ds_wide_dma/o:address

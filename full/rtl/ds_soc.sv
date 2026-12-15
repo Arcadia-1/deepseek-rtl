@@ -124,8 +124,8 @@ module ds_soc #(
     wire blocked_by_dense = dbusy && port != ds_pkg::DenseResult && !moe_read;
     wire no_producer = (port == ds_pkg::DenseResult && !dbusy) ||
                        (moe_read && cmd_ready);
-    wire bad_order, bad_matrix, is_shared;
-    wire bad_command = bad_order || bad_matrix ||
+    wire bad_order, bad_matrix, bad_payload, is_shared;
+    wire bad_command = bad_order || bad_matrix || bad_payload ||
                        (store && port == ds_pkg::GateTable && cmd_ready) ||
                        (store && port == ds_pkg::HaltPort && !cmd_ready && cpu_wdata == 0);
     wire partial = store && !(&cpu_strb);
@@ -289,10 +289,10 @@ module ds_soc #(
     ds_moe_mmio protocol (
         .clk(clk), .rst_n(rst_n), .idle(cmd_ready),
         .port(port), .store(store), .commit(io && io_ready),
-        .hidden_blocks(cpu_wdata[7:0]), .host_gate(cpu_wdata[16]),
-        .packed_words(hidden_width[12:3]),
+        .wdata(cpu_wdata), .packed_words(hidden_width[12:3]),
         .shared_id(eid == 384), .fp8(fmt == 2),
-        .shared(is_shared), .bad_order(bad_order), .bad_matrix(bad_matrix)
+        .shared(is_shared), .bad_order(bad_order), .bad_matrix(bad_matrix),
+        .bad_payload(bad_payload)
     );
     // An idle engine cannot consume a push or a DMA stream. Reject such
     // writes before the CPU can wait forever or a DMA can read a stale base.
@@ -459,12 +459,12 @@ module ds_soc #(
         end else begin
             if (wr && ack)
                 case (port)
-                    0:  page <= cpu_wdata[16:0];
+                    ds_pkg::WeightPage: page <= cpu_wdata[16:0];
                     ds_pkg::HaltPort: begin
                         halted <= 1;
                         status <= cpu_wdata;
                     end
-                    3:  progress <= cpu_wdata;
+                    ds_pkg::ProgressPort: progress <= cpu_wdata;
                     ds_pkg::DenseWidth: dense_width <= cpu_wdata[15:0];
                     ds_pkg::DenseShape: begin
                         fmt <= cpu_wdata[25:24];
@@ -476,7 +476,7 @@ module ds_soc #(
                     end
                     ds_pkg::GateHigh: head_word <= cpu_wdata;
                     ds_pkg::GateScale: host_scale <= cpu_wdata[7:0];
-                    30: bank <= cpu_wdata[6:0];
+                    ds_pkg::KvBank: bank <= cpu_wdata[6:0];
                     default:
                     if (port >= ds_pkg::FirstBase && port <= ds_pkg::LastBase) begin
                         if (port[0]) base[port[3:1]][47:32] <= cpu_wdata[15:0];

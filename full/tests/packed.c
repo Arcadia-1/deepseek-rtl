@@ -34,6 +34,13 @@ static void reference(float *x,int n,int group){
 }
 
 static int hot_paths(void){
+    // Every legal page survives intact, including address bit 31. All
+    // sixteen excess bits must reach the hardware reserved-bit check.
+    for(u64 page=0;page<(1u<<17);page++){
+        if(scalar_page((page<<31)|0x7fffffffu)!=page)return 20;
+    }
+    for(int bit=48;bit<64;bit++)
+        if(scalar_page((1ull<<bit)|(1ull<<40))<=0x1ffffu)return 21;
     u32 seed=1214;
     _Alignas(4) unsigned char src[80],dst[80];
     for(int j=0;j<80;j++)src[j]=(unsigned char)(j*37);

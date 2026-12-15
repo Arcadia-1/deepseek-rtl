@@ -5,10 +5,10 @@ module ds_moe_mmio (
     input logic clk, rst_n, idle,
     input logic [5:0] port,
     input logic store, commit,
-    input logic [7:0] hidden_blocks,
+    input logic [31:0] wdata,
     input logic [9:0] packed_words,
-    input logic host_gate, shared_id, fp8,
-    output logic shared, bad_order, bad_matrix
+    input logic shared_id, fp8,
+    output logic shared, bad_order, bad_matrix, bad_payload
 );
     typedef enum logic [3:0] {
         Native, Scores, Packed, Rows, Biases, TableFull, NeedId, NeedDma, Results
@@ -36,6 +36,24 @@ module ds_moe_mmio (
     wire new_group = phase == Packed && remaining[1:0] == 0;
     wire push_allowed = phase == Native ||
                         (host_input && high_fresh && (!new_group || scale_fresh));
+
+    // Check the original CPU word before truncating fields or marking them
+    // fresh. In bypass mode the same push port carries all 32 low bits of
+    // a score or a packed activation. Only native inputs are zero-extended.
+    always_comb begin
+        bad_payload = 0;
+        if (store) begin
+            case (port)
+                ds_pkg::WeightPage, ds_pkg::MoeStart: bad_payload = |wdata[31:17];
+                ds_pkg::DensePush, ds_pkg::DenseWidth: bad_payload = |wdata[31:16];
+                ds_pkg::DenseShape: bad_payload = |{wdata[31:26], wdata[23:18]};
+                ds_pkg::MoePush: bad_payload = !idle && phase == Native && |wdata[31:16];
+                ds_pkg::GateScale: bad_payload = |wdata[31:8];
+                ds_pkg::KvBank: bad_payload = |wdata[31:7];
+                default: bad_payload = base_write && port[0] && |wdata[31:16];
+            endcase
+        end
+    end
 
     // Neither commit nor a combinational engine ready enters this decode.
     // Idle push and DMA errors retain the SoC's existing 0x101 diagnostic.
@@ -77,12 +95,12 @@ module ds_moe_mmio (
                 ds_pkg::MoeStart: begin
                     // Native accepts H BF16 words. Bypass accepts 384
                     // scores followed by H/8 packed activation words.
-                    if (host_gate) begin
+                    if (wdata[16]) begin
                         phase <= Scores;
                         remaining <= 384;
                     end else begin
                         phase <= Native;
-                        remaining <= {hidden_blocks,5'd0};
+                        remaining <= {wdata[7:0],5'd0};
                     end
                     written <= 0;
                     shared <= 0;

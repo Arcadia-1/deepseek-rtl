@@ -36,8 +36,13 @@ static inline float val(u32 u){union{u32 u;float f;}v={u};return v.f;}
 static inline float ab(float f){return val(bits(f)&0x7fffffff);}
 static inline float bf(float f){u32 b=bits(f); return val((b+32767+((b>>16)&1))&0xffff0000);}
 static inline void point(int slot,u64 addr){IO[16+2*slot]=(u32)addr;IO[17+2*slot]=addr>>32;}
+static inline u32 scalar_page(u64 p){
+    // The 33rd page bit would disappear on the RV32 store. Fold it into
+    // a reserved bit so every address above 48 bits faults at register 0.
+    return (u32)(p>>31) | ((u32)(p>>32)&0x80000000u);
+}
 static inline u32 fetch(u64 p){
-    IO[0]=p>>31;
+    IO[0]=scalar_page(p);
     return *(volatile u32*)(uintptr_t)(0x80000000|((u32)p&0x7ffffffc));
 }
 static inline float bload(u64 p,int i){

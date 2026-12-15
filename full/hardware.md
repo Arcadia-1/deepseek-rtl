@@ -64,7 +64,24 @@ On the shared host, `make -C full mmio-test` exercises the compact and burst int
 
 Registers 1–3 write token, halt code and progress. Registers 4–8 push dense activations, start, set K, set rows/format and read the blocking FP32 result. Registers 9–15 issue MoE commands, push activation, start a gate row, read expert ID/alpha, start three-matrix DMA, read BF16 and read errors. Registers 16–27 specify six 48-bit base addresses as low 32 and high 16 bits. Registers 28 and 29 hold the alternate gate high word and scale. Register 30 selects the KV aperture bank. Read bit 0 of register 31 for gate-table support. After register 9 and all X pushes, write 384 signed Q16 biases to register 31 in expert ID order, set weight base zero to the matrix start and write register 11 once. The full table arms one contiguous 384-row span. Register 9 clears any previous table. Without a table, register 11 supplies the bias for a single row.
 
-Register 9 encodes H/32 in bits 7–0, F/32 in bits 15–8 and host gate bypass in bit 16. Use 1–160 hidden blocks and 1–72 FFN blocks. Invalid dimensions or writing 10, 11 or 13 while the MoE engine is idle halt the SoC with 0x101. The standalone engine still reports a rejected command through done and error bit 0.
+Register 9 encodes H/32 in bits 7–0, F/32 in bits 15–8 and host gate bypass in bit 16. Use 1–160 hidden blocks and 1–72 FFN blocks. With reserved bits clear, invalid dimensions or writing 10, 11 or 13 while the MoE engine is idle halt the SoC with 0x101. The standalone engine still reports a rejected command through done and error bit 0.
+
+### MMIO field widths
+
+Write zeros outside the listed fields. A nonzero reserved bit halts the SoC with **0x126** on that store. The [controller](rtl/ds_moe_mmio.sv) checks the entire CPU word before acknowledging it, marking a descriptor fresh, updating the selected page or bank, pushing an operand or starting an engine. Earlier posted stores drain before the check. For example, bank 128 would otherwise alias bank zero. Rebuild the firmware with the RTL and reinitialize work RAM after a failed invocation.
+
+| Register | Bits supplied by the driver |
+|---|---|
+| 0 | 16–0 hold logical weight address bits 47–31 |
+| 4, 6 | 15–0 hold BF16 activation or K respectively |
+| 7 | 25–24 hold format and 17–0 hold row count |
+| 9 | 16–0 hold bypass and the two block counts |
+| 10 | Native BF16 activation uses 15–0. A bypass score or packed activation uses all 32 bits. |
+| 16–27 | Each even register takes a full low word. Each odd register takes bits 15–0 of the high word. |
+| 29 | 7–0 hold the activation scale |
+| 30 | 6–0 select the physical bank |
+
+[Scalar loads](fw/model.h) fold address bit 63 into a reserved page bit. A plain RV32 store of the address shifted right by 31 would discard that bit. Every bit in positions 48–63 of the computed address now triggers rejection. A correctly encoded address still goes through shard translation and the target can still return a read error. These checks cannot detect a different in-range pointer, a corrupt tensor or arithmetic that wrapped before the address reached the driver.
 
 ### Matrix setup and reuse
 
@@ -74,7 +91,9 @@ Both launch types consume the entire setup. Reset, MoE start, the last MoE input
 
 An incomplete dense launch halts with 0x120. An incomplete projection or a projection mixed with CPU pushes halts with 0x121 before reading its first activation. A second launch while a dense row is outstanding still reports 0x126. Follow the fault recovery procedure before retry. The guard checks that fields were supplied. Software remains responsible for the tensor identity, address contents and correspondence between the requested shape and the weights.
 
-On simhost, `make -C full mmio-test` includes a [16-step bounded check](tests/matrix_contract.sv) of matrix programming with the MoE engine idle. Require a reachable dense launch, projection launch and rejected stale retry in that order. The directed controller test also switches MoE ownership. The [RV32 tests](tests/matrix_soc.py) omit each field at boot and after a valid command, compare exact FP32 results and count transactions on both AXI channels. Run `make -C full stack-build` for the additional tiled and private-stack cases.
+On simhost, `make -C full mmio-test` includes a [16-step bounded check](tests/matrix_contract.sv) of the field masks and matrix programming with the MoE engine idle. Require one proof and two witnesses. The first reaches a dense launch, projection launch and rejected stale retry in order. The second checks a malformed high half with all other required fields present. It probes the controller after rejection. The real CPU halts at the bad store. Directed tests cover active native and bypass phases, soft clear and restart.
+
+The [RV32 tests](tests/matrix_soc.py) omit each field at boot and after a valid command, compare exact FP32 results and count transactions on both AXI channels. A bank overflow must allow exactly the earlier work store. The production ELF then reads a synthetic embedding pointer. With no backing bytes a legal pointer must produce one weight read and 0x303. Corruption in bit 48, 62 or 63 must instead produce zero weight reads and 0x126. Run `make -C full stack-build` for the additional tiled and private-stack cases.
 
 ### MoE transfer order
 

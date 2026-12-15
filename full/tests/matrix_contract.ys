@@ -7,3 +7,4 @@ memory_map
 opt_clean
 sat -verify -prove-asserts -seq 16
 sat -seq 16 -set-at 16 exercised 1 -show exercised -show port -show accept -show store
+sat -seq 8 -set-at 8 rejected_half 1 -show rejected_half -show port -show accept -show store -show wdata
