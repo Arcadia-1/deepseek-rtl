@@ -1,0 +1,4 @@
+// Scoped Verilator lint waivers for vendored PicoRV32 only.
+// Project RTL in rtl/ and full/rtl/ remains under full -Wall checking.
+`verilator_config
+lint_off -file "*/vendor/picorv32.v"

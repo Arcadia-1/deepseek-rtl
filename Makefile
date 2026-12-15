@@ -6,8 +6,10 @@ JOBS ?= 4
 SIM := build/chip/Vds_chip
 WIDE := build/wide/Vds_chip
 
-.PHONY: all test lint smoke vectors regression checkpoint synth post prove verify rom
+.PHONY: all test lint smoke vectors regression checkpoint synth post prove verify rom clean
 all: test prove post
+clean:
+	rm -rf build
 verify: all checkpoint
 test: lint smoke regression quant-range
 .PHONY: quant-range

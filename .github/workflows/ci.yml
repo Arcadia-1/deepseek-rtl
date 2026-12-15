@@ -54,6 +54,7 @@ jobs:
       - name: Zero-checkpoint Python unit and CLI checks
         run: |
           PY="$PWD/full/build/venv/bin/python"
+          "$PY" full/spec/check_contract.py
           "$PY" full/deploy/physical.py --check
           "$PY" full/tests/physical_test.py
           "$PY" full/tests/quality_test.py
