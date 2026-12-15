@@ -1,5 +1,7 @@
 read_verilog -sv -formal ../rtl/ds_pkg.sv rtl/ds_moe_mmio.sv tests/matrix_contract.sv
 prep -top matrix_contract -flatten
+# Yosys 0.71 requires clocked checks to be converted before lowering.
+async2sync
 chformal -lower
 memory_map
 opt_clean
