@@ -237,9 +237,12 @@ module cdc_test;
     endtask
 
     initial begin
+        // Prime one falling edge so the ICG flop settles out of X before counting.
+        icg_en = 0; icg_test_en = 0;
+        #5 icg_clk = 1; #5 icg_clk = 0;
+        #1 icg_edges = 0;
         // Exercise ICG: disabled cycles must produce 0 edges; mid-high enable
         // toggle must not glitch; enabled + test_en cycles must match exactly.
-        icg_en = 0; icg_test_en = 0;
         repeat (4) begin #5 icg_clk = 1; #5 icg_clk = 0; end
         if (icg_edges !== 0) begin $display("FAIL ICG leaked edge while disabled"); $fatal(1); end
 
