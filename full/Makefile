@@ -109,7 +109,10 @@ $(BURST): $(RTL) $(ROM) sim/axi.cpp sim/layer_trace.hpp tests/halt.hpp | build
 moe-mmio-test: | build
 	iverilog -g2012 -s moe_mmio_test -o build/moe-mmio ../rtl/ds_pkg.sv rtl/ds_moe_mmio.sv tests/moe_mmio.sv
 	vvp build/moe-mmio
-mmio-test: moe-mmio-test halt-test
+.PHONY: moe-retry-test
+moe-retry-test: $(AXI) $(BURST) build/small-moe-probe.elf
+	$(PYTHON) tests/moe_retry.py
+mmio-test: moe-mmio-test halt-test moe-retry-test
 	$(PYTHON) tests/mmio_soc.py
 halt-test: $(AXI) $(BURST)
 	iverilog -g2012 -s host_output_test -o build/host-output rtl/ds_host_output.sv tests/host_output.sv

@@ -7,6 +7,7 @@ module ds_moe #(
     input logic rst_n,
     input logic cmd_valid,
     input logic host_gate,
+    input logic route_fault,
     input logic x_we,
     input logic [9:0] x_wa,
     input logic [71:0] x_wd,
@@ -42,7 +43,8 @@ module ds_moe #(
         READ_Y = 9,
         ROUND_Y = 10,
         WAIT_Y = 11,
-        READ_Z = 12
+        READ_Z = 12,
+        RETRY = 13
     } state_t;
     localparam logic [1:0] W1 = 0, W3 = 1, W2 = 2;
     logic bypass;
@@ -67,7 +69,7 @@ module ds_moe #(
     assign cmd_ready = state == IDLE;
     assign in_ready = (state == ROUTE || state == LOAD || (state == FEED && !feed_pause));
     assign out_valid = state == WRITE;
-    assign req_valid = state == REQUEST;
+    assign req_valid = state == REQUEST || state == RETRY;
     wire accept_w = state == FEED && in_valid && !feed_pause;
 
     // Stable streaming insertion, strongest first. Each candidate is compared
@@ -80,7 +82,7 @@ module ds_moe #(
     ) + $signed(
         {{2{in_data[63]}}, in_data[63:32]}
     );
-    assign req_id = shared ? 9'd384 : ids[expert];
+    assign req_id = state == RETRY ? ds_pkg::RetryGate : shared ? 9'd384 : ids[expert];
     always_ff @(posedge clk) begin
         if (state == IDLE) begin
             for (integer j = 0; j < 6; j = j + 1) ranks[j] <= {1'b1, 33'd0};
@@ -364,8 +366,18 @@ module ds_moe #(
                     candidate <= candidate + 1'b1;
                     if (candidate == 383) begin
                         if (bypass) state <= LOAD;
-                        else state <= PREP;
+                        // The native frontend has retired the last multiply
+                        // and the DMA has delivered the complete gate. Never
+                        // turn a provisional rank into an expert request.
+                        else if (route_fault) begin
+                            req_alpha <= 0;
+                            state <= RETRY;
+                        end else state <= PREP;
                     end
+                end
+                RETRY: if (req_ready) begin
+                    done <= 1;
+                    state <= IDLE;
                 end
                 LOAD:
                 if (in_valid) begin

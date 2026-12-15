@@ -60,6 +60,27 @@ module smoke;
         // 6 * round_fp8(SiLU(1)/4) + round_fp8(SiLU(1)) = 1.875
         if (received!==32 || error!==0) $fatal(1,"outputs=%d error=%x",received,error);
         $display("PASS identity: 384->6+1, 32 rows = 1.875, %0d cycles",cycles);
+
+        // Exercise the synthesized handshake too. The previous shared
+        // coefficient was nonzero. Only row 383 hits 32 * 1.25 = 40.
+        cmd_valid=1; @(negedge clk); cmd_valid=0;
+        for (i=0;i<32;i=i+1) push(64'h3f80);
+        for (i=0;i<384;i=i+1)
+            for (b=0;b<32;b=b+1) push(i==383 ? 64'h3fa0 : 64'd0);
+        while (req_valid!==1'b1) @(negedge clk);
+        repeat (17) begin
+            if ({req_valid,req_id,req_alpha,error} !== {1'b1,9'd511,16'd0,5'd16} ||
+                {done,cmd_ready,in_ready,out_valid} !== 4'd0)
+                $fatal(1,"invalid held retry");
+            @(negedge clk);
+        end
+        req_ready=1; @(negedge clk); req_ready=0;
+        if ({done,cmd_ready,req_valid,out_valid,error} !== {4'b1100,5'd16} ||
+            received!==32) $fatal(1,"retry retirement");
+        host_gate=1; cmd_valid=1; @(negedge clk); cmd_valid=0;
+        if ({done,cmd_ready,in_ready,req_valid,out_valid,error} !== {5'b00100,5'd0})
+            $fatal(1,"cannot start bypass after retry");
+        $display("PASS gate retry after row 383, stalled response and immediate bypass start");
         $finish;
     end
 endmodule

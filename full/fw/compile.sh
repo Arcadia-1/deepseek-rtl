@@ -22,6 +22,7 @@ case "$variant" in
   projection-tiled) defs="-DDS_PREFILL -DPROJECTION_PROBE=4" ;;
   probe) defs=-DPROBE ;;
   moe-probe) defs=-DMOE_PROBE ;;
+  small-moe-probe) defs="-DREDUCED -DMOE_PROBE" ;;
   profile) defs=-DDS_PROFILE_PHASES ; strip= ;;
   im-control) defs= ; strip= ; cpu=generic_rv32+m ;;
   symbols) defs= ; strip= ;;

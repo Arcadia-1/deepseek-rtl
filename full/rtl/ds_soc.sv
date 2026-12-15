@@ -124,11 +124,22 @@ module ds_soc #(
     wire blocked_by_dense = dbusy && port != ds_pkg::DenseResult && !moe_read;
     wire no_producer = (port == ds_pkg::DenseResult && !dbusy) ||
                        (moe_read && cmd_ready);
+    wire [4:0] err;
+    logic [15:0] hidden_width, ffn_width;
+    // RETRY retires the native command but leaves the frontend error
+    // sticky until the next start. Allow the dense gate recomputation and
+    // an explicit software error. Never publish a token from a skipped MoE.
+    wire retry_pending = cmd_ready && err[4];
+    wire bad_retry = retry_pending && store &&
+        (port == ds_pkg::TokenPort || (port == ds_pkg::HaltPort && cpu_wdata == 0) ||
+         (port == ds_pkg::MoeStart &&
+          cpu_wdata != {15'd0,1'b1,ffn_width[12:5],hidden_width[12:5]}));
     wire bad_order, is_shared;
     wire bad_command = bad_order || (store && port == ds_pkg::GateTable && cmd_ready) ||
                        (store && port == ds_pkg::HaltPort && !cmd_ready && cpu_wdata == 0);
     wire partial = store && !(&cpu_strb);
-    wire io_fault = mmio && (bad_port || partial || blocked_by_dense || no_producer || bad_command);
+    wire io_fault = mmio && (bad_port || partial || blocked_by_dense || no_producer ||
+                             bad_command || bad_retry);
     wire weight_fault = fenced && cpu_addr[31] && (store || dbusy);
     wire io = mmio && !io_fault;
     wire wr = io && store;
@@ -186,7 +197,6 @@ module ds_soc #(
     logic [15:0] dense_width;
     logic [17:0] dense_rows;
     logic [1:0] fmt;
-    logic [15:0] hidden_width, ffn_width;
     logic [31:0] head_word;
     logic [7:0] host_scale;
     wire [47:0] dma_addr, dense_addr;
@@ -281,7 +291,6 @@ module ds_soc #(
     wire [ScaleBits-1:0] mscale;
     wire [ 8:0] eid;
     wire [15:0] alpha, obf;
-    wire [4:0] err;
     wire [63:0] unused_fixed;
     wire unused_done;
     logic io_ready;

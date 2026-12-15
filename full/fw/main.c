@@ -228,18 +228,27 @@ static void alternate_gate(const Layer*l,const float*x){
         }
     }
 }
-static u32 dispatch(const Layer*l,float*y){
+enum { RetryGate = 511, GateRange = 16 };
+static int dispatch(const Layer*l,float*y,int native){
     PHASE(14);
     for(int p=0;p<7;p++){
-        int e=IO[12]&511;
-        if(e>384 || (e==384)!=(p==6)) stop(0x181);
+        u32 request=IO[12];
+        int e=request&511;
+        if(e>384 || (e==384)!=(p==6)){
+            // Only a first, zero-alpha retry can skip the expert sequence.
+            // No descriptor access or result read belongs to that attempt.
+            if(native && !p && request==RetryGate && IO[15]==GateRange)return 0;
+            stop(0x181);
+        }
         for(int j=0;j<3;j++){
             Tensor t=l->expert[e][j];point(2*j,t.w);point(2*j+1,t.s);
         }
         IO[13]=1;
     }
     for(int j=0;j<H;j++)y[j]=val(IO[14]<<16);
-    return IO[15];
+    u32 err=IO[15];
+    if(err)stop(0x100|err);
+    return 1;
 }
 static void moe(const Layer*l,const float*x,float*y){
     PHASE(13);
@@ -263,14 +272,11 @@ static void moe(const Layer*l,const float*x,float*y){
             point(0,l->gate.w);
             IO[11]=0;
         }
-        u32 e=dispatch(l,y);
-        if(!e)return;
-        if(!(e&16))stop(0x100|e);
+        if(dispatch(l,y,1))return;
     }
     PHASE(13);
     alternate_gate(l,x);
-    u32 err=dispatch(l,y);
-    if(err)stop(0x100|err);
+    dispatch(l,y,0);
 }
 
 #ifdef DS_PREFILL
