@@ -21,8 +21,16 @@ with tempfile.TemporaryDirectory() as tmp:
 top = 1 << 40
 first = (1, RAM_END, 40)
 assert records([(63, top-32, 32)]).hex() == '3fffffffffe00000000020'
-assert len(records([(2, RAM_END+64, 8), first])) == 22
+# A relocation can reverse slot order. Canonicalize the stream without
+# renumbering any pointer, including at abutting intervals and the limit.
+order = [(63, RAM_END, 32), (1, RAM_END+32, 40), (4, top-32, 32)]
+expected = b''.join(bytes([i])+p.to_bytes(5,'big')+n.to_bytes(5,'big') for i,p,n in order)
+assert records(reversed(order)) == expected
+assert records([(2, RAM_END+64, 8), first]) == records([first, (2, RAM_END+64, 8)])
+assert records(reversed([(i,p,n) for i,p,n,_,_ in layout()])) == raw
 bad = [[], [first, first], [first, (2, RAM_END+32, 32)],
+       [(2, RAM_END+32, 8), first], [first, (2, RAM_END, 8)],
+       [(1, top-64, 64), (63, top-32, 32)], [first, (1, top-32, 32)],
        [(0, RAM_END, 8)], [(64, RAM_END, 8)], [(1, RAM_END-32, 8)],
        [(1, RAM_END+8, 8)], [(1, RAM_END, 0)], [(1, RAM_END, 9)],
        [(1, top-32, 40)]]
@@ -32,4 +40,4 @@ for case in bad:
     except ValueError:
         continue
     raise AssertionError(f'accepted invalid layout {case}')
-print('PASS physical map: 528-byte configuration round trip, relocation, exact 40-bit limit, 10 invalid layouts')
+print(f'PASS physical map: 528-byte configuration round trip, relocation, exact 40-bit limit, {len(bad)} invalid layouts')

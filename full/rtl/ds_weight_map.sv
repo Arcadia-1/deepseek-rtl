@@ -1,5 +1,7 @@
-// While stopped, program zero or more 11-byte records, MSB first:
+// While stopped, program one or more 11-byte records, MSB first:
 // slot (1..63), base (5 bytes), length (5 bytes). cfg_run locks the table.
+// Physical ranges must be disjoint and in ascending address order.
+// Slot numbers remain independent of physical order.
 // Reset invalidates all entries; no RAM power-up contents are trusted.
 module ds_weight_map (
     input logic clk,
@@ -23,14 +25,18 @@ module ds_weight_map (
     logic [63:0] present;
     logic [3:0] count;
     logic [79:0] buffer;
+    // Exclusive end in units of eight bytes. Keep bit 40 so the last
+    // legal end cannot wrap to zero and admit a following range.
+    logic [40:3] last_end;
+    logic ordered;
     wire [39:0] new_base = buffer[71:32];
     wire [39:0] new_length = {buffer[31:0], cfg_data};
     wire [40:0] limit = {1'b0, new_base} + {1'b0, new_length};
-    wire legal=buffer[79:72]!=0 && buffer[79:78]==0 && !present[buffer[77:72]] &&
+    wire legal=ordered && buffer[79:72]!=0 && buffer[79:78]==0 && !present[buffer[77:72]] &&
         new_base>=40'h0800000000 && new_base[4:0]==0 &&
         new_length!=0 && new_length[2:0]==0 && limit<=(41'd1<<40);
     assign cfg_ready = rst_n && !running && !cfg_error;
-    wire write_entry = cfg_ready && cfg_valid && !cfg_run && count == 10 && legal;
+    wire write_entry = cfg_ready && cfg_valid && !cfg_run && !clear && count == 10 && legal;
     ds_rf #(
         .Width(80),
         .Depth(64)
@@ -60,6 +66,8 @@ module ds_weight_map (
     always_ff @(posedge clk) begin
         if (!rst_n || clear) begin
             present <= 0;
+            last_end <= 0;
+            ordered <= 0;
             count <= 0;
             running <= 0;
             cfg_error <= 0;
@@ -74,10 +82,17 @@ module ds_weight_map (
             end else if (cfg_ready && cfg_valid) begin
                 buffer <= {buffer[71:0], cfg_data};
                 count  <= count + 1'b1;
+                // At the first length byte the five base bytes are in
+                // buffer[39:0]. Compare here, before the length adder
+                // and the two RF write enables are needed on byte 11.
+                if (count == 6) ordered <= {1'b0, buffer[39:3]} >= last_end;
                 if (count == 10) begin
                     count <= 0;
                     if (!legal) cfg_error <= 1;
-                    else present[buffer[77:72]] <= 1;
+                    else begin
+                        present[buffer[77:72]] <= 1;
+                        last_end <= limit[40:3];
+                    end
                 end
             end
         end

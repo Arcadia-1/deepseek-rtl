@@ -1,0 +1,10 @@
+read_verilog -sv -formal ../rtl/ds_rf.sv rtl/ds_weight_map.sv tests/map_contract.sv
+prep -top map_contract -flatten
+async2sync
+chformal -lower
+memory_map
+opt
+sat -verify -prove-asserts -seq 27
+# Step zero is the first SAT frame. Require both outcomes to be reachable.
+sat -seq 26 -set-at 26 adjacent_top 1 -show adjacent_top -show cfg_data
+sat -seq 26 -set-at 26 partial_overlap 1 -show partial_overlap -show cfg_data

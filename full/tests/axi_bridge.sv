@@ -34,9 +34,29 @@ module axi_bridge_test;
         integer j;
         begin
             for(j=10;j>=0;j=j-1) begin
+                if(cfg_ready!==1 || running!==0 || cfg_error!==0)$fatal(1,"early config rejection");
                 cfg_valid=1; cfg_data=entry[8*j+:8]; tick();
             end
             cfg_valid=0;
+        end
+    endtask
+    task clear_table;
+        begin
+            clear=1; tick(); clear=0;
+            if(!cfg_ready || cfg_error || running || mapped || stream_mapped)
+                $fatal(1,"map clear failed");
+        end
+    endtask
+    task reject_pair(input [39:0] lo, input [39:0] bytes, input [39:0] next_base);
+        begin
+            program_entry({8'd63,lo,bytes});
+            program_entry({8'd1,next_base,40'd32});
+            repeat(4) begin
+                if(cfg_error!==1 || cfg_ready!==0 || running!==0 || mapped || stream_mapped)
+                    $fatal(1,"accepted invalid interval %h + %h then %h",lo,bytes,next_base);
+                cfg_run=1; tick(); cfg_run=0;
+            end
+            clear_table();
         end
     endtask
     task tick;
@@ -201,7 +221,33 @@ module axi_bridge_test;
         program_entry({8'd1,BASE,40'd16});
         program_entry({8'd1,BASE+40'd32,40'd16});
         if(!cfg_error || cfg_ready || running)$fatal(1,"duplicate slot");
-        clear=1; tick(); clear=0;
+        clear_table();
+        reject_pair(BASE,40'd32,BASE);
+        reject_pair(BASE,40'd40,BASE+40'd32);
+        reject_pair(BASE,40'd128,BASE+40'd64);
+        reject_pair(BASE+40'd64,40'd32,BASE);
+        reject_pair(40'hffffffffe0,40'd32,BASE);
+        // All slot numbers in reverse order. Back-to-back physical
+        // ranges end exactly where the next one starts.
+        for(i=0;i<63;i=i+1)
+            program_entry({8'(63-i),BASE+40'(32*i),40'd32});
+        cfg_run=1; tick(); cfg_run=0;
+        if(cfg_error || !running || cfg_ready)$fatal(1,"63-slot map");
+        for(i=0;i<63;i=i+1)begin
+            weight_addr={8'(63-i),40'd0}; stream_slot=8'(i+1); tick();
+            if(!mapped || !stream_mapped || base!==BASE+40'(32*i) ||
+               stream_base!==BASE+40'(32*(62-i)) || length!==32 || stream_length!==32)
+                $fatal(1,"slot moved with physical order");
+        end
+        clear_table();
+        program_entry({8'd63,40'hffffffffc0,40'd32});
+        program_entry({8'd1,40'hffffffffe0,40'd32});
+        cfg_run=1; tick(); cfg_run=0;
+        weight_addr={8'd1,40'd0}; stream_slot=63; tick();
+        if(!running || !mapped || !stream_mapped || base!==40'hffffffffe0 ||
+           stream_base!==40'hffffffffc0)$fatal(1,"exact top boundary");
+        clear_table();
+        $display("PASS ordered shard map, overlaps, reverse slots, both lookup ports and exclusive 2^40");
         program_entry({8'd1,BASE+40'd32,40'd16});
         cfg_run=1; tick(); cfg_run=0;
         if(cfg_error || !running)$fatal(1,"slot reuse after clear");

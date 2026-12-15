@@ -65,8 +65,10 @@ static unsigned char *at(uint64_t p){
 #endif
 
 static void load(const std::string &dir){
+    constexpr uint64_t limit=1ULL<<40;
     std::ifstream in(dir+"/axi.txt");
     if(!in)throw std::runtime_error("missing axi.txt");
+    std::map<uint64_t,uint64_t> ram_ranges;
     std::string row;
     while(std::getline(in,row)){
         std::istringstream s(row);
@@ -77,7 +79,10 @@ static void load(const std::string &dir){
             int fd=open(file.c_str(),O_RDONLY);
             if(fd<0)throw std::runtime_error("cannot open "+file);
             auto n=lseek(fd,0,SEEK_END);
-            if(n<=0 || (n&7) || (p&7) || p<ram_end)throw std::runtime_error("bad AXI region");
+            if(n<=0 || (n&7) || (p&7) || p<ram_end || p>=limit || uint64_t(n)>limit-p){
+                close(fd);
+                throw std::runtime_error("bad AXI region");
+            }
             auto bytes=mmap(nullptr,n,PROT_READ,MAP_PRIVATE,fd,0);
             close(fd);
             if(bytes==MAP_FAILED)throw std::runtime_error("mmap failed");
@@ -86,14 +91,31 @@ static void load(const std::string &dir){
             continue;
         }
         if(kind!='R' || p>=ram_end)throw std::runtime_error("bad RAM address");
+        const uint64_t start=p;
         std::ifstream f(dir+"/"+file,std::ios::binary);
         if(!f)throw std::runtime_error("missing "+file);
         while(f.peek()!=EOF){
+            if(p>=ram_end)throw std::runtime_error("RAM image crosses weight aperture");
             size_t pos=p&4095;
             f.read(reinterpret_cast<char*>(pages[p>>12].data()+pos),4096-pos);
             if(f.gcount()==0)throw std::runtime_error("read error "+file);
             p+=f.gcount();
         }
+        if(!f.eof() || f.bad() || p==start)throw std::runtime_error("bad RAM image");
+        if(!ram_ranges.emplace(start,p).second)throw std::runtime_error("duplicate RAM region");
+    }
+    if(!in.eof() || in.bad())throw std::runtime_error("incomplete axi.txt");
+    // Real-weight tests may map just the sampled ranges of a shard.
+    // Gaps are legal. A later mapping must never shadow earlier bytes.
+    uint64_t previous_end=0;
+    for(const auto &region:ram_ranges){
+        if(region.first<previous_end)throw std::runtime_error("overlapping AXI RAM");
+        previous_end=region.second;
+    }
+    previous_end=ram_end;
+    for(const auto &region:weights){
+        if(region.first<previous_end)throw std::runtime_error("overlapping AXI weights");
+        previous_end=region.first+region.second.size;
     }
 }
 static unsigned rnd(uint32_t &x){

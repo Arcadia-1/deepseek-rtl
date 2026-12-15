@@ -12,6 +12,53 @@ static int halt_test(){
     auto tick=[&](){t.eval();t.clk=1;t.eval();t.clk=0;t.eval();};
     for(int i=0;i<6;i++)tick();
     t.rst_n=1;tick();
+    // Bypass the deployment encoder. The silicon boundary must reject a
+    // damaged map before any CPU fetch, even if the host tries to run it.
+    const auto quiet_map=[&](){
+        if(t.m_axi_arvalid || t.m_axi_awvalid || t.m_axi_wvalid ||
+           t.token_valid || t.trap || t.progress)
+            throw std::runtime_error("activity during map rejection");
+#ifdef DS_BURST
+        if(t.w_axi_arvalid)throw std::runtime_error("weight burst during map rejection");
+#endif
+    };
+    const auto entry=[&](unsigned slot,uint64_t base,uint64_t bytes){
+        uint8_t record[11]={uint8_t(slot)};
+        for(unsigned j=0;j<5;++j){
+            record[5-j]=uint8_t(base>>(8*j));
+            record[10-j]=uint8_t(bytes>>(8*j));
+        }
+        for(auto byte:record){
+            t.cfg_valid=0;
+            t.cfg_data=uint8_t(~byte);
+            tick(); // a gap with unrelated data before every accepted byte
+            quiet_map();
+            if(!t.cfg_ready || t.fault_irq || t.halted || t.status)
+                throw std::runtime_error("premature mapping fault");
+            t.cfg_valid=1;
+            t.cfg_data=byte;
+            tick();
+            quiet_map();
+        }
+        t.cfg_valid=0;
+    };
+    constexpr uint64_t first=1ULL<<35, limit=1ULL<<40;
+    for(unsigned i=0;i<3;++i){
+        entry(63,i==2 ? limit-32 : first,i==2 ? 32 : 40);
+        entry(1,i==0 ? first : i==1 ? first+32 : first+64,32);
+        t.cfg_run=1;
+        for(unsigned wait=0;wait<256;++wait){
+            quiet_map();
+            if(t.cfg_ready || !t.halted || !t.fault_irq || t.status!=0x306)
+                throw std::runtime_error("mapping rejection not sticky");
+            tick();
+        }
+        t.cfg_run=0;
+        t.fault_clear=1;tick();t.fault_clear=0;tick();
+        quiet_map();
+        if(t.halted || t.fault_irq || t.status || !t.cfg_ready)
+            throw std::runtime_error("mapping restart failed");
+    }
     // Reconfigure and boot after each soft clear, including a return to fault.
     // x1 is the control base. Encode the RV32 I/S immediates directly
     // from word indices. A successful capability probe stops with x3.
@@ -191,6 +238,7 @@ static int halt_test(){
         }
     }
     t.final();
+    std::cout<<"PASS shard overlap and end wrap: 0x306, no traffic, clear and RV32 reboot\n";
     std::cout<<"PASS halt: "<<cases.size()<<" cases, MMIO access, dense and MoE rejection, "
              <<"stop(0), restart, 256 quiet cycles each\n";
     return 0;

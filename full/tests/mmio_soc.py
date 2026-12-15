@@ -4,12 +4,14 @@ from pathlib import Path
 import re
 import struct
 import subprocess
+import sys
 import tempfile
 
 from rv32 import load_word, store
 
 ROOT = Path(__file__).resolve().parents[1]
-BASE = 1 << 35
+sys.path.insert(0, str(ROOT/'deploy'))
+from physical import RAM_END as BASE, records
 FAULT = 0x126
 # One BF16 row, 32 copies of 2.0 times 1.0. Both the scalar aperture
 # and the dense base point to slot 1 so either path can complete normally.
@@ -120,6 +122,47 @@ def moe(path, bus):
         raise ValueError(f'{bus} wrong expert traffic\n{log}')
 
 
+def relocated(path):
+    # Slot 1 contains the last two full beats of the address space.
+    # Slot 3 is immediately below it. Give the two slots distinct data.
+    top = 1 << 40
+    row, scalar = path/'row.bin', path/'scalar.bin'
+    row.write_bytes(struct.pack('<32H', *([0x3f80]*32)))
+    scalar.write_bytes(struct.pack('<8I', *([0x12345678]*8)))
+    (path/'map.cfg').write_bytes(records([(1, top-64, 64), (3, top-96, 32)]))
+    (path/'axi.txt').write_text(f'R 65536 code.bin\nW {top-64} {row}\nW {top-96} {scalar}\n')
+    code = START + (RESULT, EMIT,
+                    0x60000193, store(3, 1, 0), SCALAR, EMIT,  # slot 3
+                    0x20000193, store(3, 1, 0), SCALAR, EMIT) + END
+    for bus in ('axi', 'burst'):
+        log = execute(path, bus, code, 'relocation', [0x42800000, 0x12345678, 0x3f803f80], 0)
+        reads = 10 if bus == 'axi' else 2
+        if (f' rd_weight={reads} ' not in log or
+                (bus == 'burst' and ' bursts=1 beats=2 ' not in log)):
+            raise ValueError(f'{bus} wrong relocated traffic\n{log}')
+
+    # Backing files have their own interval checks. Feed an intact map
+    # but a broken simulation manifest, before the CPU can issue a fetch.
+    invalid = [
+        (f'W {top-64} {row}\nW {top-80} {scalar}', 'overlapping AXI weights'),
+        (f'W {top-32} {row}', 'bad AXI region'),
+        (f'W {top} {scalar}', 'bad AXI region'),
+        (f'R {BASE-8} scalar.bin', 'RAM image crosses weight aperture'),
+        ('R 65552 scalar.bin\nR 65536 row.bin', 'overlapping AXI RAM'),
+        ('R 65536 row.bin\nR 65536 scalar.bin', 'duplicate RAM region'),
+    ]
+    env = {k:v for k,v in os.environ.items() if not k.startswith('DS_')}
+    env['DS_LIMIT'] = '300000'
+    for manifest, reason in invalid:
+        (path/'axi.txt').write_text(manifest+'\n')
+        for binary in ('axi/Vds_soc_axi', 'burst/Vds_soc_burst'):
+            result = subprocess.run([ROOT/'build'/binary, path], cwd=ROOT.parent,
+                                    env=env, text=True, capture_output=True)
+            if result.returncode!=2 or reason not in result.stderr or result.stdout:
+                raise ValueError(f'{binary} missed {reason}\n{result.stdout}{result.stderr}')
+    print('PASS relocated RV32 dense and scalar reads at 2^40, backing interval errors')
+
+
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(dir=ROOT/'build') as directory:
         path = Path(directory)
@@ -135,4 +178,5 @@ if __name__ == '__main__':
         (path/'map.cfg').write_bytes(b'\x01' + BASE.to_bytes(5, 'big') + (1024).to_bytes(5, 'big'))
         for bus in ('axi', 'burst'):
             moe(path, bus)
+        relocated(path)
     print('PASS dense retirement, MoE ordering, descriptor freshness and all seven expert transfers')
