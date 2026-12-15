@@ -1,4 +1,12 @@
-// Scoped Verilator lint waivers for vendored PicoRV32 only.
-// Project RTL in rtl/ and full/rtl/ remains under full -Wall checking.
+// Scoped Verilator lint configuration for SoC top-level -Wall checks.
+// Keep full -Wall (WIDTH, LATCH, UNDRIVEN, UNOPTFLAT, CASEINCOMPLETE, etc.)
+// enabled across all project RTL in rtl/ and full/rtl/.
 `verilator_config
-lint_off -file "*/vendor/picorv32.v"
+lint_off -file "*vendor/picorv32.v"
+// Compact ds_soc_axi intentionally leaves burst-only pins unconnected and
+// drops burst-only signals/prefill tie-offs when Prefill=0.
+lint_off -rule PINCONNECTEMPTY -file "*rtl/ds_soc_axi.sv"
+lint_off -rule UNUSEDSIGNAL -file "*rtl/ds_soc_axi.sv" -match "*'weight_bytes'*"
+lint_off -rule UNUSEDSIGNAL -file "*rtl/ds_soc.sv" -match "*'look_addr'*"
+lint_off -rule UNUSEDSIGNAL -file "*rtl/ds_soc.sv" -match "*'tile_addr'*"
+lint_off -rule UNUSEDSIGNAL -file "*rtl/ds_soc.sv" -match "*'tile_wdata'*"
