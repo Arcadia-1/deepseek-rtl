@@ -7,17 +7,21 @@
 #include <stdexcept>
 #include <iostream>
 #include <sstream>
-#include <vector>
+#include <map>
 #include <cstring>
 #include <cstdlib>
 struct Mapping {
     const unsigned char *p=nullptr;
     uint64_t size=0;
     void open_file(const std::string &path) {
+        if(p)throw std::runtime_error("duplicate weight slot");
         int fd=open(path.c_str(),O_RDONLY);
         if(fd<0)throw std::runtime_error("cannot open "+path);
         off_t end=lseek(fd,0,SEEK_END);
-        if(end<=0)throw std::runtime_error("empty file "+path);
+        if(end<=0 || uint64_t(end)>(1ULL<<40)){
+            close(fd);
+            throw std::runtime_error("bad logical weight size");
+        }
         size=end;
         void *v=mmap(nullptr,size,PROT_READ,MAP_PRIVATE,fd,0);
         close(fd);
@@ -46,6 +50,7 @@ int main(int argc,char **argv)try{
     unsigned char *ram=allocate(ramSize),*banks[24]={};
     std::ifstream f(dir+"memory.txt");
     if(!f)throw std::runtime_error("missing memory.txt");
+    std::map<uint64_t,uint64_t> ranges;
     std::string line;
     while(std::getline(f,line)){
         std::istringstream in(line);char kind;int addr;
@@ -55,10 +60,19 @@ int main(int argc,char **argv)try{
         else if(kind=='R'){
             std::ifstream blob(dir+file,std::ios::binary|std::ios::ate);
             auto bytes=blob.tellg();
-            if(!blob || bytes<0 || addr<0 || size_t(addr)+size_t(bytes)>ramSize)throw std::runtime_error("bad RAM image");
+            if(!blob || bytes<=0 || addr<0 || uint64_t(addr)>=ramSize ||
+               uint64_t(bytes)>ramSize-uint64_t(addr))throw std::runtime_error("bad RAM image");
+            if(!ranges.emplace(addr,uint64_t(addr)+uint64_t(bytes)).second)
+                throw std::runtime_error("duplicate RAM region");
             blob.seekg(0);blob.read((char*)ram+addr,bytes);
             if(!blob)throw std::runtime_error("short read");
         }else throw std::runtime_error("bad memory kind");
+    }
+    if(!f.eof() || f.bad())throw std::runtime_error("incomplete memory.txt");
+    uint64_t previous_end=0;
+    for(const auto &region:ranges){
+        if(region.first<previous_end)throw std::runtime_error("overlapping logical RAM");
+        previous_end=region.second;
     }
     // Passive debug capture only. The firmware writes its output projection to RAM.
     std::ofstream trace;
@@ -99,8 +113,14 @@ int main(int argc,char **argv)try{
             unsigned slot=(t.weight_addr>>40)&255;
             uint64_t off=t.weight_addr&((1ULL<<40)-1);
             auto &m=maps[slot];
-            if(!m.p || off>=m.size)throw std::runtime_error("bad weight read, slot="+std::to_string(slot)+" offset="+std::to_string(off));
-            t.weight_data=0;memcpy(&t.weight_data,m.p+off,std::min<uint64_t>(t.weight_bytes,m.size-off));
+            // Every requested byte must exist. Only unused bus lanes may be zero-filled.
+            const unsigned bytes=t.weight_bytes;
+            if(!m.p || !bytes || bytes>sizeof(t.weight_data) || off>=m.size || bytes>m.size-off)
+                throw std::runtime_error("bad weight read, slot="+std::to_string(slot)+
+                                         " offset="+std::to_string(off)+" bytes="+std::to_string(bytes)+
+                                         " tokens="+std::to_string(tokens));
+            t.weight_data=0;
+            memcpy(&t.weight_data,m.p+off,bytes);
         }
         t.eval();
         if(t.rst_n && t.ram_valid && t.ram_ready && t.ram_strb){

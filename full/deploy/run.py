@@ -119,6 +119,26 @@ def gpu(args,raw,tp):
         case.write_text(json.dumps(dict(messages=[dict(role='user',content=args.prompt)]),ensure_ascii=False))
         run(gpu_command(args,tp,case),cwd=REF)
 
+def generate_rtl(binary, image, budget, vocab, *, axi, env=None):
+    from completion import EOS, require_halt, token_ids
+    # Drain stderr live even on long runs. Tokens are provisional until
+    # the processor halts and the bus model finishes its own checks.
+    summaries=[]
+    with tempfile.TemporaryFile(mode='w+t') as tokens:
+        with subprocess.Popen([binary,image],cwd=ROOT.parent,env=env,
+                              stdout=tokens,stderr=subprocess.PIPE,text=True) as proc:
+            for line in proc.stderr:
+                sys.stderr.write(line)
+                if line.startswith(('cycles=', 'AXI cycles=')):
+                    summaries.append(line)
+            if proc.wait():
+                raise RuntimeError(f'RTL simulation failed (exit {proc.returncode})')
+        tokens.seek(0)
+        result=token_ids(tokens,budget,vocab)
+    require_halt(summaries,len(result),axi=axi)
+    if result[-1]==EOS:result.pop()
+    return result
+
 def rtl(args,raw):
     from tokenizers import Tokenizer
     destination=raw.parent/'image'
@@ -144,14 +164,7 @@ def rtl(args,raw):
     tok=Tokenizer.from_file(str(raw/'tokenizer.json'))
     with tempfile.TemporaryDirectory() as tmp:
         pack(tmp)
-        proc=subprocess.Popen([ROOT/binary,tmp],cwd=ROOT.parent,stdout=subprocess.PIPE,text=True)
-        result=[]
-        for line in proc.stdout:
-            if line.startswith('TOKEN '):
-                token=int(line.split()[1])
-                if token!=1:result.append(token)
-                print('decoded so far:',tok.decode(result,skip_special_tokens=False),flush=True)
-        if proc.wait():raise RuntimeError('RTL simulation failed')
+        result=generate_rtl(ROOT/binary,tmp,args.new,tok.get_vocab_size(),axi=is_axi)
         print(tok.decode(result,skip_special_tokens=False))
 
 def main():
@@ -199,4 +212,4 @@ def main():
         rtl(a,raw)
 if __name__=='__main__':
     try:main()
-    except (RuntimeError,subprocess.CalledProcessError,OSError,ImportError) as error:sys.exit(str(error))
+    except (RuntimeError,ValueError,subprocess.CalledProcessError,OSError,ImportError) as error:sys.exit(str(error))

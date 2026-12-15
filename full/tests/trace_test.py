@@ -5,6 +5,7 @@ import unittest
 
 import numpy as np
 from compare_traces import differences, read, reports
+from completion import require_halt, token_ids
 from traces import finish
 
 
@@ -63,6 +64,21 @@ class TraceTest(unittest.TestCase):
         for source,tokens,status in [('gpu',(3,),0),('rtl-serial',(1,3),0),('rtl-tiled',(3,4),771)]:
             with self.subTest(source=source), self.assertRaises(ValueError):
                 finish(self.write(source,tokens,status=status),source)
+
+    def test_generation_records(self):
+        self.assertEqual(token_ids(['TOKEN 1\n'], 2, 64), [1])
+        for line in ('TOKEN -1', 'TOKEN 64', 'TOKEN 3 4', 'TOKEN 2x', 'TOKEN'):
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                token_ids([line], 1, 64)
+        for axi, summary in (
+            (True, 'AXI cycles=100 reads=6 writes=9 tokens=1 halted=1 status=0 trap=0'),
+            (False, 'cycles=100 reads=6 layers=40 tokens=1 halt=1 status=0 trap=0'),
+        ):
+            require_halt([summary], 1, axi=axi)
+            for lines in ([], [summary, summary], [summary.replace('tokens=1', 'tokens=2')],
+                          [summary.replace('trap=0', 'trap=1')], [summary.replace('100', 'bad')]):
+                with self.subTest(lines=lines), self.assertRaises(ValueError):
+                    require_halt(lines, 1, axi=axi)
 
     def test_invalid_data(self):
         for source,filename,value in [('gpu','logits.f32',float('nan')),

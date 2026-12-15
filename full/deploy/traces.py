@@ -6,11 +6,11 @@ import subprocess
 import struct
 
 import numpy as np
+from completion import EOS, require_halt, token_ids
 from run import REV, sha
 
 LAYERS = 40
 STREAMS = 4
-EOS = 1
 
 
 def prompt(path):
@@ -38,23 +38,12 @@ class Trace:
     def __init__(self, directory, source):
         self.source = source
         self.ids,self.budget,self.width,self.vocab = prompt(directory/'prompt.bin')
-        rows = (directory/'tokens.log').read_text().splitlines()
-        self.tokens = []
-        for line in rows:
-            if line.startswith('TOKEN'):
-                match = re.fullmatch(r'TOKEN (\d+)',line)
-                if not match:
-                    raise ValueError('invalid token line')
-                self.tokens.append(int(match[1]))
+        with (directory/'tokens.log').open() as log:
+            self.tokens = token_ids(log, self.budget, self.vocab)
         n = len(self.tokens)
-        if (not n or n>self.budget or EOS in self.tokens[:-1] or
-                (n<self.budget and self.tokens[-1]!=EOS)):
-            raise ValueError('incomplete generation or misplaced EOS')
         if source!='gpu':
             with (directory/'axi.log').open() as log:
-                summary, = [line.strip() for line in log if line.startswith('AXI cycles=')]
-            if not summary.endswith(f' tokens={n} halted=1 status=0 trap=0'):
-                raise ValueError('missing clean AXI completion')
+                require_halt(log, n, axi=True)
 
         def array(name, shape):
             path = directory/name
