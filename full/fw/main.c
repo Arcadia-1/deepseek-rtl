@@ -42,7 +42,7 @@ static float expf0(float x){
     return r*val((u32)(e+127)<<23);
 }
 static float sigmoid(float x){return 1/(1+expf0(-x));}
-enum { MixCoeff=41, MixStreams=42, MixVector=43, MixStart=44, DotStart=45, DotCapacity=46 };
+enum { MixCoeff=41, MixStreams=42, MixVector=43, MixStart=44, DotStart=45, DotCapacity=46, AxpyStart=46 };
 #ifdef DS_DOT
 _Static_assert(4*H<=20480 && Q<=20480 && D<=20480 && ID<=20480 &&
                H%32==0 && Q%32==0 && D%32==0 && ID%32==0,"ordered dot dimensions");
@@ -62,6 +62,20 @@ static float ordered_dot(const float*a,const float*b,int n){
     float sum=0;
     for(int j=0;j<n;j++)sum+=a[j]*b[j];
     return sum;
+#endif
+}
+static void mix_axpy(const float*src,float*dst,float prob,int n,int init){
+#ifdef DS_DOT
+    IO[MixCoeff]=bits(prob);
+    IO[MixStreams]=(u32)(uintptr_t)src;
+    IO[MixVector]=(u32)(uintptr_t)dst;
+    __asm__ volatile("" ::: "memory");
+    IO[AxpyStart]=(u32)n|((u32)init<<16);
+    (void)IO[MixCoeff];
+    __asm__ volatile("" ::: "memory");
+#else
+    if(init)memset(dst,0,(unsigned)n*sizeof(float));
+    for(int j=0;j<n;j++)dst[j]+=prob*src[j];
 #endif
 }
 static float rms(const float*x,int n){
@@ -503,11 +517,11 @@ static void attention_heads(const Layer*l,int layer,int pos,float*w){
             if(scores[i]>peak)peak=scores[i];
         }
         float sum=expf0(sink-peak);
-        memset(res,0,D*sizeof(float));
+        if(local+count==0)memset(res,0,D*sizeof(float));
         for(int i=0;i<local+count;i++){
             float a=expf0(scores[i]-peak);sum+=a;
             float prob=bf(a);
-            for(int j=0;j<D;j++)res[j]+=prob*slots[i][j];
+            mix_axpy(slots[i],res,prob,D,i==0);
         }
         float inv_sum=1.f/sum;
         for(int j=0;j<D;j++)res[j]=normalize_bf(res[j],sum,inv_sum);
