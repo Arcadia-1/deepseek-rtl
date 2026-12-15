@@ -35,6 +35,8 @@ lint: | build
 	verilator --lint-only -Wall --top-module ds_moe_mmio ../rtl/ds_pkg.sv rtl/ds_moe_mmio.sv
 	verilator --lint-only -Wall --top-module ds_store_queue rtl/ds_store_queue.sv
 	verilator --lint-only -Wall --top-module ds_axi_bridge $(MEM) rtl/ds_axi_bridge.sv rtl/ds_weight_map.sv
+	verilator --lint-only -Wall --top-module ds_icg ../rtl/ds_icg.sv
+	verilator --lint-only -Wall --top-module ds_axi_cdc rtl/ds_async_fifo.sv rtl/ds_axi_cdc.sv
 build/%.elf: fw/model.h fw/index.h fw/projection.h fw/prefill.h fw/main.c fw/link.ld fw/compile.sh | build
 	PYTHON=$(PYTHON) sh fw/compile.sh $*
 $(SIM): $(RTL) $(ROM) sim/ram.cpp | build
@@ -174,8 +176,12 @@ timing-dense:
 	$(MAKE) timing-250
 ablation: smoke
 	$(PYTHON) tests/ablation.py
-verify: all mmio-test tile-test dma-test dense-wide-test burst-test burst-proof structural style ablation
+verify: all mmio-test tile-test dma-test dense-wide-test burst-test burst-proof cdc-test structural style ablation
 	$(MAKE) -C .. PYTHON="$(abspath $(PYTHON))" all
+.PHONY: cdc-test
+cdc-test: | build
+	iverilog -g2012 -s cdc_test -o build/cdc ../rtl/ds_icg.sv rtl/ds_async_fifo.sv rtl/ds_axi_cdc.sv tests/cdc_test.sv
+	vvp build/cdc
 # Compact and burst use the same memory images. Do not overwrite a running test.
 verify-real:
 	$(MAKE) -C .. PYTHON="$(abspath $(PYTHON))" checkpoint
