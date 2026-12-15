@@ -76,6 +76,7 @@ module ds_soc #(
     wire [31:0] tile_wdata;
     wire [3:0] tile_strb;
     wire mix_fault;
+    wire [31:0] dot_result;
     wire active = rst_n && !halted && !trap && !reject && !tile_fault && !mix_fault;
     wire cpu_owns = active && !tile_busy;
     // The RAM bridge samples this hint only for the selected read. Posted
@@ -203,9 +204,10 @@ module ds_soc #(
         assign tile_strb = mix_busy ? mix_strb : proj_strb;
         ds_residual_dma residual (
             .clk(clk), .rst_n(rst_n), .active(active),
-            .write_reg(wr && free_bus && port>=41 && port<=44),
+            .write_reg(wr && free_bus && port>=41 && port<=45),
             .full_word(&cpu_strb), .reg_id(port[2:0]), .arg(cpu_wdata),
-            .busy(mix_busy), .fault(mix_fault), .ram_valid(mix_valid),
+            .busy(mix_busy), .fault(mix_fault), .dot_result(dot_result),
+            .ram_valid(mix_valid),
             .ram_addr(mix_addr), .ram_wdata(mix_wdata), .ram_strb(mix_strb),
             .ram_ready(ram_ready), .ram_rdata(ram_rdata)
         );
@@ -225,6 +227,7 @@ module ds_soc #(
         );
     end else begin : no_prefill
         assign mix_fault = 0;
+        assign dot_result = 0;
         assign tile_busy = 0;
         assign tile_fault = 0;
         assign tile_push = 0;
@@ -350,6 +353,8 @@ module ds_soc #(
     end
     assign ack = cpu_owns && ((io && io_ready) || scalar_ack || mem_ack);
     assign cpu_rdata=cpu_addr[31] ? scalar_data : !io ? mem_data :
+        port==46 ? (HaveTile ? 32'd20480 : 32'd0) :
+        port==45 ? dot_result :
         port==41 ? (HaveTile ? 32'd20 : 32'd0) :
         port==40 ? (HaveTile ? 32'd4 : 32'd0) :
         port==ds_pkg::TokenPort ? 32'd0 :

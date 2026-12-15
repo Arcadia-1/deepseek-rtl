@@ -127,3 +127,27 @@ On simhost, run `make -C full residual-test`, then `make -C full residual-real` 
 For system integration, group rows by layer and expert, gather T activation rows in independently addressed banks and retain a token-to-slot map. Mask inactive slots at writeback. Keep separate routing coefficients, quantizer state and causal KV positions per sequence. Dispatch output tiles of 32 rows round-robin across 1, 2, 4 or 8 replicas, each with a private burst reader, response credits, scale store and token tile. Keep all K contributions for an output row on one replica to preserve reduction order. Merge results by sequence, layer, expert and row before the next dependent stage. Drain all replicas on faults. A shared bus behind these readers limits aggregate throughput to its own measured bandwidth.
 
 Cross-sequence scheduling, shared expert execution, channel replicas and reorder logic remain open. Require end-to-end comparison with serial execution, including expert divergence and short tail tiles, before reporting system speedup.
+
+### Ordered reductions in the integrated schedule
+
+The serial residual experiment above excludes projection DMA and its activation quantizer. To isolate reduction costs on the actual tiled path, run these targets on simhost in order, with the same checkout and build directory.
+
+```sh
+make -C full prefill-build
+make -C full integrated-real
+make -C full integrated-profile
+```
+
+The [comparison driver](../full/tests/residual_real.py) uses the same `Prefill=1` top, RV32IMC ISA, one BOS token and verified official weight ranges for each image. Capture at entry to layer 1 before the next block uses any unprovided weights. This is one active slot at full width. It measures neither multi-position reuse nor long-context throughput.
+
+| Capture | Projection inputs | Residual transform | Ordered dot products |
+|---|---|---|---|
+| serial | CPU quantization and scalar MMIO | DMA | CPU |
+| control | Tiled projection DMA | DMA | CPU |
+| dot | Tiled projection DMA | DMA | Shared residual MAC |
+
+Require identical 30,724 binary32 words for the four pre coefficients, FFN input and output and residual streams. Require identical matrix burst and beat counts. Each run must also pass the independent numerical thresholds and the 5,120-word FFN check. Compare the two uninstrumented tiled images for reductions in both cycles and Lite writes. Record Lite reads, the 30,000,000-cycle goal and the 313,641-write goal separately. More reads or a slower clock can offset the benefit of fewer CPU instructions.
+
+At BOS the six sums of squares cover 52,992 elements and the 64 query-key dots cover another 32,768. With line-aligned vectors these reductions alone request 59,264 Lite reads and zero writes. Each operand starting halfway into a line adds one read, with equal pointers counted once. These are design counts. They exclude CPU loads, stores, activation transfers and all matrix traffic. The [ordered dot command](../full/hardware.md#ordered-dot-product) preserves FP32 rounding order and accepts a new term only after retiring the previous one.
+
+Keep the per-image logs and snapshots in `full/build/layer0` private. Diagnostic images add `-profile` to the file prefix. Each of the three phase CSVs must reconcile all 15 phases and traffic categories with AXI totals. Hardware activation quantization is charged to each projection. The separate quant8 phase in tiled mode covers the local KV vector. Instrumentation changes code layout and adds MMIO fences. Use uninstrumented totals for performance claims and rerun the reduced prompt, long-window and official checkpoint gates separately.

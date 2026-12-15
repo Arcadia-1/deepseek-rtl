@@ -73,8 +73,7 @@ static void select_slots(const Layer*l,int layer,int src,int pos,int count){
             unpack4(ik,ID,32,slot_at(src,i)+KV_WORDS);
             float score=0;
             for(int h=0;h<IH;h++){
-                float dot=0;
-                for(int j=0;j<ID;j++)dot+=iq[h*ID+j]*ik[j];
+                float dot=ordered_dot(iq+h*ID,ik,ID);
                 if(dot>0)score+=bf(dot)*iw[h];
             }
             np=insert(positions,np,KEEP,score,i);

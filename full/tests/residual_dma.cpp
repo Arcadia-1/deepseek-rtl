@@ -1,5 +1,6 @@
 // Exercise RAM ownership, in-place updates and descriptor faults at the pins.
 #include "Vds_residual_dma.h"
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -29,7 +30,7 @@ struct Bench {
     Vds_residual_dma t;
     std::mt19937 rng{1214};
     static constexpr unsigned r=0x10004,v=0x30000;
-    std::vector<uint32_t> mem=std::vector<uint32_t>(0x40000/4,0x7fc0ffff);
+    std::vector<uint32_t> mem=std::vector<uint32_t>(0x48000/4,0x7fc0ffff);
     void tick(){
         t.clk=0;t.eval();t.clk=1;t.eval();t.clk=0;t.eval();
     }
@@ -65,6 +66,98 @@ struct Bench {
         }
         require(t.fault,"bad data accepted");
         check_bad();
+    }
+    void launch_dot(unsigned a,unsigned b,unsigned n){
+        reg(2,a);reg(3,b);reg(5,n);
+    }
+    void dot(unsigned a,unsigned b,unsigned n,bool invalid=false){
+        float expected=0;
+        std::vector<unsigned> requests;
+        for(unsigned j=0;j<n;j++){
+            // The first access may start in the high lane. Each later
+            // access must fetch a new line, independently per operand.
+            if(!j || !((a+4*j)&4))requests.push_back(a+4*j);
+            if(a!=b && (!j || !((b+4*j)&4)))requests.push_back(b+4*j);
+            volatile float p=value(mem[a/4+j])*value(mem[b/4+j]);
+            expected+=p;
+        }
+        launch_dot(a,b,n);
+        unsigned reads=0,cycles=0;
+        bool held=false;
+        while(t.busy && !t.fault){
+            require(++cycles<100*n,"dot timeout");
+            require(!t.ram_strb && (!held || t.ram_valid),"dot write or lost offer");
+            t.ram_ready=(rng()&3)==0;
+            held=t.ram_valid && !t.ram_ready;
+            if(t.ram_valid){
+                require(reads<requests.size() && t.ram_addr==requests[reads],"dot RAM order");
+                unsigned k=(requests[reads]&~7u)/4;
+                t.ram_rdata=uint64_t(mem[k+1])<<32|mem[k];
+                if(t.ram_ready)reads++;
+            }
+            tick();
+        }
+        t.ram_ready=0;
+        require(!held && !t.ram_valid && t.fault==invalid,"dot completion");
+        if(invalid){check_bad();return;}
+        require(reads==requests.size() && t.dot_result==bits(expected),"dot count or FP32 result");
+    }
+    void dot_tests(){
+        reset();
+        for(unsigned n:{32u,128u,512u,1280u,5120u,20480u}){
+            for(unsigned a:{r-4,r})for(unsigned b:{r-4,r,r+4,v,v+4}){
+                std::fill(mem.begin(),mem.end(),0x7fc0ffffu);
+                for(unsigned addr:{a,b})for(unsigned j=0;j<n;j++){
+                    float x=std::ldexp(float(int(rng()%65537)-32768),int(rng()%41)-36);
+                    mem[addr/4+j]=bf(x);
+                }
+                dot(a,b,n);
+            }
+        }
+        // Switch modes without reset. Successful commands consume both pointers.
+        run(32,true);
+        dot(r,v,32);
+        run(32,false);
+        dot(r,v,32);
+        reg(5,32);check_bad();
+        for(auto n:{0u,1u,33u,20512u,0x10020u,0x80000020u}){
+            reset();launch_dot(r,v,n);check_bad();
+        }
+        for(auto p:{0xfffcu,0x10001u,0x3ffff84u,0xffffff80u}){
+            reset();launch_dot(p,v,32);check_bad();
+            reset();launch_dot(r,p,32);check_bad();
+        }
+        reset();reg(2,r);reg(5,32);check_bad();
+        reset();reg(3,v);reg(5,32);check_bad();
+        reset();reg(1,0);launch_dot(r,v,32);check_bad();
+        reset();reg(2,r);reg(3,v);reg(5,32,false);check_bad();
+        for(auto bad:{0x3f800001u,0x7fc00000u,0xff800000u}){
+            for(unsigned addr:{r,v})for(unsigned j:{0u,1u,31u}){
+                reset();
+                std::fill(mem.begin(),mem.end(),0x3f800000u);
+                mem[addr/4+j]=bad;
+                dot(r,v,32,true);
+            }
+        }
+        reset();
+        std::fill(mem.begin(),mem.end(),0x3f800000u);
+        mem[r/4]=0x7f7f0000;
+        dot(r,r,32,true); // product overflow
+        reset();mem[r/4+1]=0x7f7f0000;
+        dot(r,v,32,true); // sum overflow
+        reset();
+        std::fill(mem.begin(),mem.end(),0x80000000u);
+        dot(r,v,32);
+        mem[r/4]=0x00010000;mem[v/4]=0x3f000000;
+        dot(r,v,32); // subnormal result
+        mem[r/4]=0x4b800000;mem[r/4+1]=0x3f800000;mem[r/4+2]=0xcb800000;
+        std::fill_n(mem.begin()+v/4,3,0x3f800000u);
+        dot(r,v,32); // (2^24 + 1) - 2^24 must round to zero
+        launch_dot(r,v,32);t.ram_ready=1;t.ram_rdata=0;
+        for(int i=0;i<7;i++)tick();
+        reset();
+        require(t.dot_result==0,"stale dot result after reset");
+        dot(v,v,32);
     }
     void run(unsigned n,bool expand){
         std::array<float,20> c{};
@@ -139,6 +232,8 @@ int main(){
     b.bad_data(0x3f800000,0x7f7fffff);
     b.reset();b.setup(32,0);b.t.ram_ready=1;b.t.ram_rdata=0;
     for(int i=0;i<7;i++)b.tick();
-    b.reset();b.run(64,true);b.t.final();
+    b.reset();b.run(64,true);
+    b.dot_tests();b.t.final();
+    std::cout<<"PASS ordered BF16 dots 32..20480, line reuse, alias, reset and faults\\n";
     std::cout<<"PASS residual DMA 32/64/5120 columns, stalls, in-place updates, reset and faults\n";
 }

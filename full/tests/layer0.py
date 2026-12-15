@@ -17,7 +17,7 @@ import numpy as np
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'deploy'))
-from image import elf_symbols,header,segments
+from image import elf_symbols,header,rotary,segments
 from physical import layout,program
 from run import URL
 from reference import bf,q8,sig,rms
@@ -36,13 +36,18 @@ if (im_control or cache_mode) and (profile or not os.getenv('DS_BURST')):
     raise ValueError('CPU controls require uninstrumented burst hardware')
 executable=ROOT/'build'/('profile.elf' if profile else 'im-control.elf' if im_control else 'release.elf')
 mix_mode=os.getenv('DS_MIX_MODE','')
+tiled=mix_mode in ('control','dot')
 if mix_mode:
-    if mix_mode not in ('cpu','dma') or not os.getenv('DS_BURST') or im_control or cache_mode:
+    if mix_mode not in ('cpu','dma','serial','control','dot') or not os.getenv('DS_BURST') or im_control or cache_mode:
         raise ValueError('residual controls require the same burst hardware and ISA')
-    if mix_mode=='dma':
+    if mix_mode in ('dma','serial'):
         executable=ROOT/'build'/('residual-profile.elf' if profile else 'residual.elf')
-diagnostic=profile or im_control or mix_mode=='dma'
+    if tiled:
+        stem='prefill' if mix_mode=='dot' else 'prefill-control'
+        executable=ROOT/'build'/(stem+('-profile.elf' if profile else '.elf'))
+diagnostic=profile or im_control or mix_mode in ('dma','serial') or tiled
 snapshot_tag=mix_mode or cache_mode
+if mix_mode and profile:snapshot_tag+='-profile'
 hashes=json.loads((ROOT/'tests/layer0-ranges.json').read_text())
 regions={tuple(map(int,key.split('-'))):root/key for key in hashes}
 _,base,_,name,_=list(layout())[2]
@@ -69,7 +74,14 @@ def prepare():
     ram={'tensors.bin':0x4000000,'map.bin':0x5100000,'hash.bin':0x5200000,
          'prompt.bin':0x5800000,'rope.bin':0x20000000}
     assert struct.unpack_from('<I',(audit/'prompt.bin').read_bytes(),12)[0]==0
-    lines=[f'R {addr} ../audit/{file}' for file,addr in ram.items()]
+    lines=[]
+    if tiled or mix_mode=='serial':
+        # A tile would also fetch later prompt embeddings. The pinned
+        # fixture provides only row zero. Match the complete boot input.
+        for file,data in [('prompt.bin',struct.pack('<4I',1,2,5120,0)),('rope.bin',rotary(64,3))]:
+            (root/file).write_bytes(data)
+            lines.append(f'R {ram.pop(file)} {file}')
+    lines.extend(f'R {addr} ../audit/{file}' for file,addr in ram.items())
     for file,addr,data in segments(executable):
         if diagnostic:
             (root/file).write_bytes(data)
@@ -93,8 +105,17 @@ def symbols():
     # Require identical load segments before using a separate, unstripped
     # symbol table. The diagnostic ELF carries its own symbols.
     elf=executable if diagnostic else ROOT/'build/symbols.elf'
-    if not diagnostic and list(segments(elf))!=list(segments(executable)):
-        raise ValueError('symbol ELF differs from release')
+    if tiled and not profile:
+        elf=executable.with_name(executable.stem+'-symbols.elf')
+    if elf!=executable and list(segments(elf))!=list(segments(executable)):
+        raise ValueError('symbol ELF differs from execution image')
+    if tiled:
+        # Offsets in words are asserted against TokenContext in fw/main.c.
+        base,size=elf_symbols(elf,('context',))['context']
+        offsets={'residual':(0,20480),'x':(20480,5120),'y':(25600,5120),'pre':(106240,4)}
+        if size<4*4*(106240+4) or base<0x10000 or base+size>0x3e00000:
+            raise ValueError('invalid tiled context array')
+        return {key:(base+4*offset,4*words) for key,(offset,words) in offsets.items()}
     return elf_symbols(elf, ('residual','pre','x','y'))
 
 def tensor(key):

@@ -42,9 +42,30 @@ static float expf0(float x){
     return r*val((u32)(e+127)<<23);
 }
 static float sigmoid(float x){return 1/(1+expf0(-x));}
+enum { MixCoeff=41, MixStreams=42, MixVector=43, MixStart=44, DotStart=45, DotCapacity=46 };
+#ifdef DS_DOT
+_Static_assert(4*H<=20480 && Q<=20480 && D<=20480 && ID<=20480 &&
+               H%32==0 && Q%32==0 && D%32==0 && ID%32==0,"ordered dot dimensions");
+#endif
+// Only use for BF16 values stored in padded FP32 slots. Preserve the
+// sequential add order, including the initial addition to positive zero.
+static float ordered_dot(const float*a,const float*b,int n){
+#ifdef DS_DOT
+    IO[MixStreams]=(u32)(uintptr_t)a;
+    IO[MixVector]=(u32)(uintptr_t)b;
+    __asm__ volatile("" ::: "memory");
+    IO[DotStart]=n;
+    u32 result=IO[DotStart];
+    __asm__ volatile("" ::: "memory");
+    return val(result);
+#else
+    float sum=0;
+    for(int j=0;j<n;j++)sum+=a[j]*b[j];
+    return sum;
+#endif
+}
 static float rms(const float*x,int n){
-    float sum=0;for(int j=0;j<n;j++)sum+=x[j]*x[j];
-    return invsqrt(sum/n+1e-20f);
+    return invsqrt(ordered_dot(x,x,n)/n+1e-20f);
 }
 static void norm(float*x,int n,Tensor w){
     float r=rms(x,n);
@@ -264,6 +285,12 @@ typedef struct {
     unsigned char candidates[(MAXLEN+BS-1)/BS];
 } TokenContext;
 _Static_assert(__builtin_offsetof(TokenContext,streams)==0,"trace requires streams first");
+#ifndef REDUCED
+// The block-0 debugger reads the first live context, never the pointer globals.
+_Static_assert(__builtin_offsetof(TokenContext,input)==20480*4 &&
+               __builtin_offsetof(TokenContext,output)==25600*4 &&
+               __builtin_offsetof(TokenContext,before)==106240*4,"block-0 capture offsets");
+#endif
 static TokenContext context[Tile] __attribute__((aligned(64)));
 static float *residual,*x,*y,*q,*qr,*o,*low,*pre,*post,(*comb)[4],*iw,(*gather)[D];
 static unsigned char *candidate;
@@ -287,7 +314,6 @@ _Static_assert(0x05400000u+V*sizeof(float)<=0x05800000u,"logits overlap prompt")
 static u32 seq[MAXLEN];
 
 #ifdef DS_RESIDUAL
-enum { MixCoeff=41, MixStreams=42, MixVector=43, MixStart=44 };
 _Static_assert(H>0 && H<=5120 && H%32==0,"residual DMA dimensions");
 static void transform(int expansion){
     for(int i=0;i<4;i++) IO[MixCoeff]=bits(expansion ? post[i] : pre[i]);
@@ -472,8 +498,7 @@ static void attention_heads(const Layer*l,int layer,int pos,float*w){
         rotate(query,D,pos,src>=0,0);
         float sink=fload(l->sink.w,h),peak=sink;
         for(int i=0;i<local+count;i++){
-            float z=0;
-            for(int j=0;j<D;j++)z+=query[j]*slots[i][j];
+            float z=ordered_dot(query,slots[i],D);
             scores[i]=z*invsqrt((float)D);
             if(scores[i]>peak)peak=scores[i];
         }
@@ -560,6 +585,9 @@ __attribute__((section(".start"),noreturn)) void _start(void){
     }
 #ifdef DS_RESIDUAL
     if(IO[MixCoeff]!=20)stop(0x124);
+#endif
+#ifdef DS_DOT
+    if(IO[DotCapacity]!=20480)stop(0x125);
 #endif
 #if defined(PROJECTION_PROBE)
     // Slot zero uses the original BOS embedding. Rotate the other three
