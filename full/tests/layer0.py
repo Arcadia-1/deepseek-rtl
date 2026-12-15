@@ -36,7 +36,7 @@ if (im_control or cache_mode) and (profile or not os.getenv('DS_BURST')):
     raise ValueError('CPU controls require uninstrumented burst hardware')
 executable=ROOT/'build'/('profile.elf' if profile else 'im-control.elf' if im_control else 'release.elf')
 mix_mode=os.getenv('DS_MIX_MODE','')
-tiled=mix_mode in ('control','dot','stack-dot','stack-raw','values','stack')
+tiled=mix_mode in ('control','dot','stack-dot','stack-raw','stack-cpu-rms','values','stack')
 if mix_mode:
     if (not tiled and mix_mode not in ('cpu','dma','serial')) or not os.getenv('DS_BURST') or im_control or cache_mode:
         raise ValueError('residual controls require the same burst hardware and ISA')
@@ -44,7 +44,7 @@ if mix_mode:
         executable=ROOT/'build'/('residual-profile.elf' if profile else 'residual.elf')
     if tiled:
         stem={'control':'prefill-control','dot':'prefill-dot','stack-dot':'prefill-dot',
-              'stack-raw':'prefill-raw'}.get(mix_mode,'prefill')
+              'stack-raw':'prefill-raw','stack-cpu-rms':'prefill-cpu-rms'}.get(mix_mode,'prefill')
         executable=ROOT/'build'/(stem+('-profile.elf' if profile else '.elf'))
 backend='burst' if os.getenv('DS_BURST') else 'axi'
 variant=('-im' if im_control else '')+('-profile' if profile else '')
@@ -287,7 +287,7 @@ if __name__=='__main__':
     directory={'word':'burst-word','discard':'burst-discard'}.get(cache_mode,'burst')
     binary=f'build/{directory}/Vds_soc_burst'
     if mix_mode:binary='build/prefill/Vds_soc_burst'
-    if mix_mode in ('stack','stack-dot','stack-raw'):binary='build/stack/Vds_soc_burst'
+    if mix_mode in ('stack','stack-dot','stack-raw','stack-cpu-rms'):binary='build/stack/Vds_soc_burst'
     print('Simulator',binary if os.getenv('DS_BURST') else 'compact','firmware',executable.name,flush=True)
     result=subprocess.run([ROOT/(binary if os.getenv('DS_BURST') else 'build/axi/Vds_soc_axi'),root,'--capture-layer0'],cwd=ROOT.parent,
                           stderr=subprocess.PIPE if profile else None,text=True,

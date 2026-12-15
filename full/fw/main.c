@@ -69,7 +69,24 @@ static float rms(const float*x,int n){
 }
 static void norm(float*x,int n,Tensor w){
     float r=rms(x,n);
+#ifdef DS_RMS_SCALE
+    // Validate the full tensor before splitting it. A carry at a chunk
+    // boundary must never select a different shard or truncate a pointer.
+    if((w.w>>46) || ((w.w^(w.w+2u*n-1))>>40))stop(0x123);
+    for(int j=0;j<n;j+=512){
+        unsigned length=n-j<512?n-j:512;
+        u64 gain=w.w+2u*j;
+        IO[MixCoeff]=bits(r);
+        IO[MixStreams]=(u32)gain;
+        IO[MixVector]=(u32)(uintptr_t)(x+j);
+        __asm__ volatile("" ::: "memory");
+        IO[MixStart]=(1u<<31)|((length/32)<<24)|(u32)(gain>>32);
+        (void)IO[MixCoeff];
+        __asm__ volatile("" ::: "memory");
+    }
+#else
     for(int j=0;j<n;j++)x[j]=bf(x[j]*r*bload(w.w,j));
+#endif
 }
 static float decode8(unsigned code){
     int e=(code>>3)&15;

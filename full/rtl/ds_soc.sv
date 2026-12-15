@@ -189,18 +189,22 @@ module ds_soc #(
     logic [15:0] hidden_width, ffn_width;
     logic [31:0] head_word;
     logic [7:0] host_scale;
-    wire [47:0] dma_addr, dense_addr;
+    wire [47:0] dma_addr, dense_addr, gain_addr;
+    wire gain_valid;
     wire [5:0] mbytes;
     wire [5:0] dbytes;
     wire [34:0] mspan, dspan;
     assign weight_span = mbusy ? mspan : dbusy ? dspan : 0;
-    assign weight_bytes = mbusy ? mbytes : dbusy ? dbytes : 6'd4;
+    assign weight_bytes = mbusy ? mbytes : dbusy ? dbytes : gain_valid ? 6'd8 : 6'd4;
     wire [31:0] dense_result;
     logic scalar_ack;
     logic [31:0] scalar_data;
     wire scalar = fenced && cpu_addr[31] && !store && free_bus && !scalar_ack;
-    assign weight_valid = active && (mreq || dreq || scalar);
-    assign weight_addr  = mbusy ? dma_addr : dbusy ? dense_addr : {page, cpu_addr[30:0]};
+    // A mix launch requires free_bus. The CPU remains fenced until
+    // completion, so gain reads own the scalar Lite path exclusively.
+    assign weight_valid = active && (mreq || dreq || gain_valid || scalar);
+    assign weight_addr  = mbusy ? dma_addr : dbusy ? dense_addr :
+                          gain_valid ? gain_addr : {page, cpu_addr[30:0]};
     ds_dense #(
         .Lanes(DenseLanes)
     ) dense (
@@ -252,6 +256,8 @@ module ds_soc #(
             .write_reg(wr && free_bus && port>=ds_pkg::MixCoeff && port<=ds_pkg::DotStart),
             .full_word(&cpu_strb), .reg_id(port[2:0]), .arg(cpu_wdata),
             .busy(mix_busy), .fault(mix_fault), .dot_result(dot_result),
+            .gain_valid(gain_valid), .gain_addr(gain_addr),
+            .gain_ready(weight_ready), .gain_data(weight_data[63:0]),
             .ram_valid(mix_valid),
             .ram_addr(mix_addr), .ram_wdata(mix_wdata), .ram_strb(mix_strb),
             .ram_ready(ram_ready), .ram_rdata(ram_rdata)
@@ -271,6 +277,8 @@ module ds_soc #(
             .ready(weight_ready), .data(weight_data)
         );
     end else begin : no_prefill
+        assign gain_valid = 0;
+        assign gain_addr = 0;
         assign mix_fault = 0;
         assign dot_result = 0;
         assign tile_busy = 0;

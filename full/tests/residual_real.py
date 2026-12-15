@@ -1,5 +1,6 @@
-"""Matched BOS block-0 comparisons for residual DMA and ordered dot products."""
+"""Matched BOS comparisons for the shared vector controller on one RTL build."""
 import argparse
+import csv
 import os
 from pathlib import Path
 import re
@@ -43,22 +44,38 @@ def match(reference,candidate):
     for key in ('beats','bursts'):
         if first[key]!=second[key]:raise ValueError(f'unexpected change in {key}')
 
-def compare_values(profile,normalize):
-    control='stack-raw' if normalize else 'stack-dot'
+def compare_vectors(profile,control):
+    # The older dot-only image scales RMS in software. Keep that fixed
+    # when isolating attention. Normalize both attention arms for RMS.
+    target='stack-cpu-rms' if control=='stack-dot' else 'stack'
     baseline=run(control,profile)
-    candidate=run('stack',profile)
+    candidate=run(target,profile)
     match(baseline,candidate)
     a,b=baseline[1],candidate[1]
-    for key in ('cycles','reads','writes','rd_stack','wr_stack','rd_work','wr_work','beats','bursts'):
-        print(key,control,a[key],'stack',b[key])
+    for key in ('cycles','reads','writes','rd_stack','wr_stack','rd_work','wr_work','rd_weight','beats','bursts'):
+        print(key,control,a[key],target,b[key])
     if any(row[k] for row in (a,b) for k in ('rd_stack','wr_stack')):
         raise ValueError('unexpected external stack traffic with private stack')
+    rms=control=='stack-cpu-rms'
+    if rms:
+        # Each group of four gains replaces four scalar loads with one
+        # aligned read or two split reads. Other weight clients are unchanged.
+        if not 6016 <= a['rd_weight']-b['rd_weight'] <= 9024 or b['writes']!=a['writes']:
+            raise ValueError('unexpected RMS weight or write traffic')
+        if profile:
+            for mode in (control,target):
+                with (WORK/f'{mode}-profile-phases.csv').open() as f:
+                    row=next(r for r in csv.DictReader(f) if r['phase']=='norm')
+                print(mode,'norm',row)
+                if int(row['wr_work'])!=12032:
+                    raise ValueError('RMS scale must write each column exactly once')
     if not profile:
         print('Block-0 cycle goal met',b['cycles']<=30000000)
         print('Block-0 write goal met',b['writes']<=313641)
-        if b['cycles']>=a['cycles'] or b['writes']>=a['writes']:
-            raise ValueError('value offload failed to reduce cycles and writes')
-    print('PASS equal BOS state and weight traffic with private stack, profile',profile)
+        metric='reads' if rms else 'writes'
+        if b['cycles']>=a['cycles'] or b[metric]>=a[metric]:
+            raise ValueError(f'vector offload failed to reduce cycles and {metric}')
+    print('PASS equal BOS state and matrix traffic with private stack, profile',profile)
 
 def compare_stack(profile):
     external=run('values',profile)
@@ -102,10 +119,11 @@ if __name__=='__main__':
     mode.add_argument('--stack',action='store_true')
     mode.add_argument('--values',action='store_true')
     mode.add_argument('--normalize',action='store_true')
+    mode.add_argument('--rms',action='store_true')
     args=parser.parse_args()
     profile=args.profile
-    if args.values or args.normalize:
-        compare_values(profile,args.normalize)
+    if args.values or args.normalize or args.rms:
+        compare_vectors(profile,'stack-cpu-rms' if args.rms else 'stack-raw' if args.normalize else 'stack-dot')
         sys.exit(0)
     if args.stack:
         compare_stack(profile)
