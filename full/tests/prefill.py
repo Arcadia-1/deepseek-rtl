@@ -13,7 +13,7 @@ from physical import RAM_END, records
 from reference import expected
 from run import sha
 from capture import layout
-from traces import finish, read
+from traces import compressed_size, finish, read
 from slices import PAYLOADS, Slices, exclusive, publish
 
 BINARY = ROOT/'build/prefill/Vds_soc_burst'
@@ -129,10 +129,10 @@ def execute(work, ids, tiled, collect, sliced, cycles, lock_fd):
         np.testing.assert_allclose(logits, ref, rtol=1e-6, atol=1e-7)
         if tokens!=ref.argmax(1).tolist() or len(tokens)!=2:
             raise ValueError('independent reference mismatch')
-    if long_window and 'KV_CHECK window_crossed=1 sparse_replay=1' not in log:
+    if long_window and 'KV_CHECK window_crossed=1 sparse_replay=1 index=0 ' not in log:
         raise ValueError('no observable sparse index traffic after window wrap')
     kv = (work/'prefix.bin').read_bytes()
-    if len(kv)!=512*(3*(len(ids)//2)+len(ids)):
+    if len(kv)!=compressed_size(len(ids)+len(tokens)-1):
         raise ValueError('wrong compressed prefix size')
     times = [dict((k,int(v)) for k,v in re.findall(r'(\w+)=(\d+)', row))
              for row in log.splitlines() if row.startswith('TOKEN_TIMING ')]

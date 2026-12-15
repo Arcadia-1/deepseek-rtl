@@ -24,6 +24,7 @@ using Model=Vds_soc_axi;
 #include <cstdlib>
 
 #include "../tests/halt.hpp"
+#include "trace_writes.hpp"
 
 // Sample the pins before each active edge. Every offered transfer remains
 // owned by its source until acceptance, even under unrelated channel stalls.
@@ -188,22 +189,19 @@ int main(int argc,char **argv)try{
                     std::ios::binary|(resume?std::ios::app:std::ios::trunc));
         if(!logits)throw std::runtime_error("cannot create logit trace");
     }
+    LogitWrites coverage(columns ? vocab : 0);
     LayerTrace layers;
     if(const char *layout=std::getenv("DS_TRACE_LAYOUT")){
         if(!columns || !profile)throw std::runtime_error("residual trace requires logits and profile");
         layers.open(argv[1],layout,vocab,resume);
     }
-#ifdef DS_PREFILL_TEST
-    // A reduced record is 20 bytes of packed KV and 20 bytes of index
-    // data. Track individual byte strobes, including the upper word lane.
     const bool reduced=columns && vocab==64;
-    constexpr uint64_t kv_base=uint64_t(16)<<28,kv_limit=uint64_t(24)<<28;
-    constexpr uint64_t complete_record=(1ULL<<40)-1;
-    std::array<std::array<uint64_t,256>,4> written{};
+    const bool trace_kv=layers.enabled || reduced;
     uint32_t prompt_size=0;
-    if(reduced)std::memcpy(&prompt_size,at(0x05800000u),4);
+    if(trace_kv)std::memcpy(&prompt_size,at(0x05800000u),4);
+    CompressedWrites compressed(prompt_size,reduced,layers.tiled() || !layers.enabled);
+#ifdef DS_PREFILL_TEST
     const bool trace_queries=reduced && prompt_size>64;
-    bool sparse_replay=false;
 #endif
     uint64_t limit=std::getenv("DS_LIMIT")?strtoull(std::getenv("DS_LIMIT"),nullptr,10):UINT64_MAX;
 #ifdef DS_SLICED
@@ -215,14 +213,15 @@ int main(int argc,char **argv)try{
         io(t,n,random_state,previous,aw,w,addr,data,mask,reads,writes,weight_reads,tokens);
         for(auto &v:lite_reads)io(v);
         for(auto &v:lite_writes)io(v);
-        io(burst_bytes,beats,bursts,peak,gaps,first,last,sparse_replay);
+        io(burst_bytes,beats,bursts,peak,gaps,first,last);
         for(auto *h:{&lite_ar,&lite_aw,&lite_w,&token,&burst_ar})io.channel(*h);
         uint32_t count=queue.size();
         io(count);
         if(count>16)throw std::runtime_error("invalid saved read count");
         queue.resize(count);
         for(auto &r:queue)io(r.addr,r.due,r.beats,r.width);
-        for(auto &source:written)for(auto &record:source)io(record);
+        coverage.checkpoint(io);
+        compressed.checkpoint(io);
         io.ram();
         layers.checkpoint(io);
         io.close();
@@ -339,43 +338,11 @@ int main(int argc,char **argv)try{
         }
         if(t.m_axi_awvalid && t.m_axi_awready){aw=true;addr=t.m_axi_awaddr;}
         if(t.m_axi_wvalid && t.m_axi_wready){w=true;data=t.m_axi_wdata;mask=t.m_axi_wstrb;}
-#ifdef DS_PREFILL_TEST
-        if(reduced && !tokens){
-            const unsigned layer=t.progress&255;
-            if(aw && w && addr>=kv_base && addr<kv_limit){
-                unsigned src=(addr-kv_base)>>29;
-                unsigned idx=((addr-kv_base)>>9)&0xfffff;
-                unsigned off=addr&511;
-                if(idx>=256 || off>32 || layer!=2+6*src || (mask!=15 && mask!=240))
-                    throw std::runtime_error("bad compressed write geometry or producer layer");
-                uint64_t strobes=uint64_t(mask)<<off;
-                if(written[src][idx]&strobes)throw std::runtime_error("duplicate compressed byte write");
-                written[src][idx]|=strobes;
-            }
-            if(ar && ra>=kv_base && ra<kv_limit){
-                unsigned src=(ra-kv_base)>>29;
-                unsigned idx=((ra-kv_base)>>9)&0xfffff;
-                if(idx>=256 || (ra&511)>32 || written[src][idx]!=complete_record)
-                    throw std::runtime_error("invalid or incomplete compressed record read");
-                const unsigned pos=(t.progress>>8)&0xfffff;
-                if(trace_queries){
-                    // Later positions in this tile can already have fully
-                    // written records. Completion alone cannot prove causality.
-                    unsigned visible=(pos+1)/(src==3 ? 1 : 2);
-                    bool correct_layer=layer==2+6*src ||
-                        (src==3 && layer>=24 && layer<=36 && layer%4==0);
-                    if((t.progress>>30)!=2 || pos>=prompt_size || !correct_layer || idx>=visible)
-                        throw std::runtime_error("compressed read outside current query prefix");
-                }
-                // These lanes contain index data exclusively. Observe a
-                // post-pruning search after position 127 through external AR.
-                if(src==3 && (ra&511)>=24 && pos>=128 &&
-                   (layer==24 || layer==28 || layer==32 || layer==36))
-                    sparse_replay=true;
-            }
-        }
-#endif
+        if(trace_kv && ar)compressed.read(ra,t.progress,tokens);
+        if(t.token_valid && (aw || w || t.m_axi_awvalid || t.m_axi_wvalid || t.m_axi_bvalid))
+            throw std::runtime_error("token before write drain");
         if(t.token_valid && t.token_ready){
+            if(columns)coverage.token();
             if(layers.enabled)layers.token(t.progress);
             if(columns){
                 // Sample committed write-through RAM on the token handshake.
@@ -388,31 +355,20 @@ int main(int argc,char **argv)try{
                 logits.flush();
                 if(!logits)throw std::runtime_error("logit export failed");
             }
-#ifdef DS_PREFILL_TEST
-            // Read only the architecturally committed prefix of the four
-            // compressed stores at the first output, never DUT state.
-            if(reduced && !tokens){
-                const auto plen=prompt_size;
-                if(!plen || plen>256)throw std::runtime_error("bad reduced prompt size");
-                std::ofstream kv(std::string(argv[1])+"/prefix.bin",std::ios::binary);
-                for(unsigned src=0;src<4;src++){
-                    uint64_t start=uint64_t(16+2*src)<<28;
-                    unsigned count=src==3 ? plen : plen/2;
-                    for(unsigned j=0;j<256;j++){
-                        if(written[src][j]!=(j<count?complete_record:0))
-                            throw std::runtime_error("incomplete or out-of-prefix compressed record");
-                        if(j>=count)continue;
-                        auto p=start+512*j;
-                        if(!pages.count(p>>12))throw std::runtime_error("missing KV page");
-                        kv.write(reinterpret_cast<const char*>(at(p)),512);
-                    }
-                }
+            if(trace_kv){
+                std::ofstream kv(std::string(argv[1])+"/prefix.bin",std::ios::binary|
+                                 (tokens ? std::ios::app : std::ios::trunc));
+                const unsigned positions=compressed.token(tokens,[&](uint64_t p){
+                    auto page=pages.find(p>>12);
+                    if(page==pages.end())throw std::runtime_error("missing KV page");
+                    kv.write(reinterpret_cast<const char*>(page->second.data()+(p&4095)),512);
+                });
                 kv.close();
-                if(!kv)throw std::runtime_error("KV prefix export failed");
-                std::cerr<<"KV_CHECK window_crossed="<<(plen>128)
-                         <<" sparse_replay="<<sparse_replay<<"\n";
+                if(!kv)throw std::runtime_error("KV export failed");
+                std::cerr<<"KV_CHECK window_crossed="<<(positions>128)
+                         <<" sparse_replay="<<compressed.sparse_replay()
+                         <<" index="<<tokens<<" positions="<<positions<<" logits="<<vocab<<"\n";
             }
-#endif
             if(profile || columns)
                 std::cerr<<"TOKEN_TIMING index="<<tokens<<" cycles="<<(n+1)
                          <<" beats="<<beats<<" bytes="<<burst_bytes<<" reads="<<reads
@@ -450,6 +406,8 @@ int main(int argc,char **argv)try{
         if(aw && w){
             if(addr>=ram_end || (addr&7))throw std::runtime_error("invalid AW");
             lite_writes[region(addr,false)]++;
+            if(columns)coverage.store(addr,mask,!layers.enabled || layers.at_head(t.progress));
+            if(trace_kv)compressed.store(addr,mask,t.progress,tokens);
             if(layers.enabled)layers.store(addr,mask);
             auto p=at(addr);
             for(int i=0;i<8;i++)if(mask&(1<<i))p[i]=data>>(i*8);
