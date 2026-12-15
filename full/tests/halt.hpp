@@ -73,10 +73,10 @@ static int halt_test(){
         bool readable=p==1 || p==8 || p==12 || p==14 || p==15 || p==31 ||
                       p==40 || p==41 || (tile && p==45) || p==46;
         bool writable=(p<=30 && p!=8 && p!=12 && p!=14 && p!=15) ||
-                      (wide && p==31) || (tile && p>=32 && p<=45);
+                      (wide && p==31) || (tile && p>=32 && p<=46);
         if(!readable)cases.push_back({load(p),access_fault});
         if(!writable || p==31)cases.push_back({store(p,2),access_fault});
-        uint32_t partial=tile && p>=32 && p<=45 ? (p<=40 ? 0x121u : 0x123u) : access_fault;
+        uint32_t partial=tile && p>=32 && p<=46 ? (p<=40 ? 0x121u : 0x123u) : access_fault;
         cases.push_back({store(p,2,0),partial});
         cases.push_back({store(p,2,1),partial});
     }

@@ -240,7 +240,7 @@ module ds_soc #(
         assign tile_strb = mix_busy ? mix_strb : proj_strb;
         ds_residual_dma residual (
             .clk(clk), .rst_n(rst_n), .active(active),
-            .write_reg(wr && free_bus && port>=ds_pkg::MixCoeff && port<=ds_pkg::DotStart),
+            .write_reg(wr && free_bus && port>=ds_pkg::MixCoeff && port<=ds_pkg::AxpyStart),
             .full_word(&cpu_strb), .reg_id(port[2:0]), .arg(cpu_wdata),
             .busy(mix_busy), .fault(mix_fault), .dot_result(dot_result),
             .ram_valid(mix_valid),

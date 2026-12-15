@@ -8,6 +8,7 @@
 #include <iostream>
 #include <random>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 static uint32_t bits(float f){
     uint32_t x;
@@ -227,6 +228,93 @@ struct Bench {
         t.ram_ready=0;
         require(!held && index==n*accesses && !t.ram_valid && mem==expected,"early completion");
     }
+    void launch_axpy(unsigned src,unsigned dst,uint32_t scalar,unsigned n,bool init){
+        reg(1,scalar);reg(2,src);reg(3,dst);reg(6,n|(init?0x10000u:0u));
+    }
+    void axpy(unsigned src,unsigned dst,uint32_t scalar,unsigned n,bool init,bool invalid=false){
+        auto expected=mem;
+        std::vector<std::pair<unsigned,bool>> ops;
+        for(unsigned j=0;j<n;j++){
+            if(!j || !((src+4*j)&4))ops.push_back({src+4*j,false});
+            if(!init && src!=dst && (!j || !((dst+4*j)&4)))ops.push_back({dst+4*j,false});
+            ops.push_back({dst+4*j,true});
+            volatile float prod=value(mem[src/4+j])*value(scalar);
+            volatile float acc=init ? 0.0f : value(mem[dst/4+j]);
+            expected[dst/4+j]=bits(acc+prod);
+        }
+        launch_axpy(src,dst,scalar,n,init);
+        unsigned step=0,cycles=0;
+        bool held=false;
+        uint64_t saved_addr=0;
+        unsigned saved_mask=0,saved_data=0;
+        while(t.busy && !t.fault){
+            require(++cycles<120*n,"axpy timeout");
+            if(held)require(t.ram_valid && t.ram_addr==saved_addr &&
+                t.ram_strb==saved_mask && (!saved_mask || saved_data==t.ram_wdata),"unstable AXPY RAM offer");
+            t.ram_ready=(rng()&3)==0;
+            held=t.ram_valid && !t.ram_ready;
+            if(t.ram_valid){
+                require(step<ops.size() && t.ram_addr==ops[step].first &&
+                        t.ram_strb==(ops[step].second?15u:0u),"axpy RAM order");
+                saved_addr=t.ram_addr;saved_mask=t.ram_strb;saved_data=t.ram_wdata;
+                unsigned k=(t.ram_addr&~7u)/4;
+                t.ram_rdata=uint64_t(mem[k+1])<<32|mem[k];
+                if(t.ram_ready){
+                    if(ops[step].second){
+                        require(t.ram_wdata==expected[t.ram_addr/4],"wrong axpy FP32 result");
+                        mem[t.ram_addr/4]=t.ram_wdata;
+                    }
+                    step++;
+                }
+            }
+            tick();
+        }
+        t.ram_ready=0;
+        require(!held && !t.ram_valid && t.fault==invalid,"axpy completion");
+        if(invalid){check_bad();return;}
+        require(step==ops.size() && mem==expected,"axpy count or memory mismatch");
+    }
+    void axpy_tests(){
+        reset();
+        for(unsigned n:{32u,64u,512u}){
+            for(bool init:{true,false}){
+                for(unsigned src:{r-4,r})for(unsigned dst:{v,v+4,src}){
+                    std::fill(mem.begin(),mem.end(),0x7fc0ffffu);
+                    for(unsigned j=0;j<n;j++){
+                        // Full 24-bit FP32 operands in both src and dst.
+                        float a=std::ldexp(float(int(rng()%16777215)-8388607),int(rng()%25)-30);
+                        float b=std::ldexp(float(int(rng()%16777215)-8388607),int(rng()%25)-30);
+                        mem[src/4+j]=bits(a);
+                        if(src!=dst)mem[dst/4+j]=bits(b);
+                    }
+                    uint32_t prob=bf(std::ldexp(float(int(rng()%255)-127),-7));
+                    axpy(src,dst,prob,n,init);
+                }
+            }
+        }
+        // Signed zero contract: 0.0f + (-0.0f) == +0.0f when init=true.
+        std::fill(mem.begin(),mem.end(),0x80000000u);
+        axpy(r,v,0x3f800000u,32,true);
+        for(unsigned j=0;j<32;j++)require(mem[v/4+j]==0x00000000u,"axpy init signed zero");
+        // Mode switching without reset: axpy -> dot -> run -> axpy.
+        std::fill(mem.begin(),mem.end(),0x3f800000u);
+        dot(r,v,32);
+        run(32,false);
+        axpy(r,v,0x3f000000u,32,false);
+        // Fault checks: bad length, non-BF16 scalar, wrong coeff count, partial overlap, OOB, NaN/Inf.
+        for(auto n:{0u,31u,20512u,0x20020u}){
+            reset();launch_axpy(r,v,0x3f800000u,n,true);check_bad();
+        }
+        reset();launch_axpy(r,v,0x3f800001u,32,true);check_bad(); // non-BF16 prob
+        reset();reg(2,r);reg(3,v);reg(6,32);check_bad();          // missing coeff
+        reset();reg(1,0);reg(1,0);reg(2,r);reg(3,v);reg(6,32);check_bad(); // extra coeff
+        reset();launch_axpy(r,r+4,0x3f800000u,32,false);check_bad();       // partial overlap
+        reset();launch_axpy(r,0x3dfff84u,0x3f800000u,32,true);check_bad(); // crosses stack
+        reset();std::fill(mem.begin(),mem.end(),0x3f800000u);
+        mem[r/4+5]=0x7fc00000u;axpy(r,v,0x3f800000u,32,true,true);         // NaN src
+        reset();std::fill(mem.begin(),mem.end(),0x3f800000u);
+        mem[v/4+7]=0x7f800000u;axpy(r,v,0x3f800000u,32,false,true);        // Inf dst
+    }
 };
 int main(){
     Bench b;
@@ -249,7 +337,10 @@ int main(){
     b.reset();b.setup(32,0);b.t.ram_ready=1;b.t.ram_rdata=0;
     for(int i=0;i<7;i++)b.tick();
     b.reset();b.run(64,true);
-    b.dot_tests();b.t.final();
-    std::cout<<"PASS ordered BF16 dots 32..20480, line reuse, alias, reset and faults\\n";
+    b.dot_tests();
+    b.axpy_tests();
+    b.t.final();
+    std::cout<<"PASS ordered BF16 dots 32..20480, line reuse, alias, reset and faults\n";
+    std::cout<<"PASS FP32xBF16 AXPY 32..512, init/acc, line reuse, in-place, signed zero and faults\n";
     std::cout<<"PASS residual DMA 32/64/5120 columns, stalls, in-place updates, reset and faults\n";
 }

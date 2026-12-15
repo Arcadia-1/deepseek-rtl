@@ -11,7 +11,7 @@ package ds_pkg;
         ExpertId = 12, ExpertStart = 13, MoeResult = 14, EngineStatus = 15,
         FirstBase = 16, LastBase = 27, GateHigh = 28, GateScale = 29, GateTable = 31,
         ProjectionSrc = 32, ProjectionLaunch = 40,
-        MixCoeff = 41, DotStart = 45, DotCapacity = 46;
+        MixCoeff = 41, DotStart = 45, DotCapacity = 46, AxpyStart = 46;
     localparam logic [31:0] AccessFault = 32'h126;
 
     /* verilator lint_on UNUSEDPARAM */
@@ -25,7 +25,7 @@ package ds_pkg;
                               port == ExpertStart ||
                               (port > EngineStatus && port < GateTable) ||
                               (wide && port == GateTable) ||
-                              (tile && port >= ProjectionSrc && port <= DotStart);
+                              (tile && port >= ProjectionSrc && port <= AxpyStart);
         end else begin
             case (port)
                 TokenPort, DenseResult, ExpertId, MoeResult, EngineStatus,
