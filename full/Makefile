@@ -254,9 +254,9 @@ residual-profile: $(PREFILL) build/profile.elf build/residual-profile.elf audit
 
 .PHONY: integrated-real integrated-profile
 # Each comparison reuses build/layer0 for all three captures. Run serially.
-integrated-real: $(PREFILL) build/residual.elf build/prefill.elf build/prefill-symbols.elf build/prefill-control.elf build/prefill-control-symbols.elf audit
+integrated-real: $(PREFILL) build/residual.elf build/prefill-dot.elf build/prefill-dot-symbols.elf build/prefill-control.elf build/prefill-control-symbols.elf audit
 	$(PYTHON) tests/residual_real.py --integrated
-integrated-profile: $(PREFILL) build/residual-profile.elf build/prefill-control-profile.elf build/prefill-profile.elf audit
+integrated-profile: $(PREFILL) build/residual-profile.elf build/prefill-control-profile.elf build/prefill-dot-profile.elf audit
 	$(PYTHON) tests/residual_real.py --integrated --profile
 
 # Private stack variant uses exactly the same firmware as the prefill top.
@@ -280,6 +280,11 @@ stack-real: $(STACK) $(PREFILL) build/prefill.elf build/prefill-symbols.elf audi
 	$(PYTHON) tests/residual_real.py --stack
 stack-profile: $(STACK) $(PREFILL) build/prefill-profile.elf audit
 	$(PYTHON) tests/residual_real.py --stack --profile
+.PHONY: values-real values-profile
+values-real: $(STACK) build/prefill.elf build/prefill-symbols.elf build/prefill-dot.elf build/prefill-dot-symbols.elf audit
+	$(PYTHON) tests/residual_real.py --values
+values-profile: $(STACK) build/prefill-profile.elf build/prefill-dot-profile.elf audit
+	$(PYTHON) tests/residual_real.py --values --profile
 stack-structural: | build
 	sed -e 's/^hierarchy /chparam -set Prefill 1 -set StackRam 1 ds_soc_burst; hierarchy /' -e 's@build/hierarchy.json@build/stack-hierarchy.json@' flow/structural.ys >build/stack.ys
 	cd .. && yosys -ql full/build/stack-structural.log full/build/stack.ys

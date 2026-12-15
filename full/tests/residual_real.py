@@ -43,8 +43,24 @@ def match(reference,candidate):
     for key in ('beats','bursts'):
         if first[key]!=second[key]:raise ValueError(f'unexpected change in {key}')
 
+def compare_values(profile):
+    baseline=run('stack-dot',profile)
+    candidate=run('stack',profile)
+    match(baseline,candidate)
+    a,b=baseline[1],candidate[1]
+    for key in ('cycles','reads','writes','rd_stack','wr_stack','rd_work','wr_work','beats','bursts'):
+        print(key,'CPU values',a[key],'DMA values',b[key])
+    if b['rd_stack']>a['rd_stack'] or b['wr_stack']>a['wr_stack']:
+        raise ValueError('value offload increased external stack traffic')
+    if not profile:
+        print('Block-0 cycle goal met',b['cycles']<=30000000)
+        print('Block-0 write goal met',b['writes']<=313641)
+        if b['cycles']>=a['cycles'] or b['writes']>=a['writes']:
+            raise ValueError('value offload failed to reduce cycles and writes')
+    print('PASS equal BOS state and weight traffic with private stack, profile',profile)
+
 def compare_stack(profile):
-    external=run('dot',profile)
+    external=run('values',profile)
     private=run('stack',profile)
     match(external,private)
     a,b=external[1],private[1]
@@ -83,8 +99,12 @@ if __name__=='__main__':
     mode=parser.add_mutually_exclusive_group()
     mode.add_argument('--integrated',action='store_true')
     mode.add_argument('--stack',action='store_true')
+    mode.add_argument('--values',action='store_true')
     args=parser.parse_args()
     profile=args.profile
+    if args.values:
+        compare_values(profile)
+        sys.exit(0)
     if args.stack:
         compare_stack(profile)
         sys.exit(0)

@@ -98,6 +98,20 @@ Use disjoint word-aligned buffers wholly within [0x10000, 0x03E00000). Each elem
 
 For each column, collapse starts from positive zero and adds the four weighted residuals in stream order. Expansion seeds four accumulators with the corresponding post coefficient times the sublayer output. Each old residual then contributes to all four outputs before the first in-place write. The [pipeline](rtl/ds_mix_mac.sv) uses a 24 × 8 significand multiply, separate binary32 rounding of product and sum, gradual underflow, and ties to even. Round each final sum to BF16 once. Nonfinite data, nonzero padding, arithmetic overflow, malformed commands and out-of-range spans stop the core with 0x123. Restore working RAM before retrying because earlier columns can already have committed.
 
+## Attention value sum
+
+Tiled firmware launches one weighted vector reduction per head. The CPU constructs an eight-byte aligned list of 1 to 640 entries in linker-allocated RAM. Each entry contains a little-endian 32-bit source address followed by a nonnegative BF16 weight at most one, padded with 16 zero low bits. The weight is the rounded exponential before normalization. The sink contributes only to the CPU denominator.
+
+1. Write the list address to register 42 and the destination to 43. Leave the coefficient queue empty.
+2. Write `(slots << 18) | (1 << 17) | D` to register 44. Bits 31–28 and 16 must be zero. D is a multiple of 32 from 32 through 512.
+3. Wait for the completion fence by reading register 41. Consume D full FP32 sums in RAM. The CPU uses the original denominator, BF16 normalization and inverse rotation.
+
+Vectors are word-aligned. Each source contains D finite upper-half BF16 words with zero padding. Both vectors and the list must fit within [0x10000, 0x03E00000). Sources may repeat or overlap each other. They must be disjoint from the list and destination, which must also be disjoint from each other.
+
+The first slot starts each column at positive zero. Subsequent slots read the previous FP32 sums from a synchronous 512 × 32 1R1W SRAM. Each column uses separate FP32 product and add rounding in list order. The next slot waits for all prior writes to retire. The controller reuses both words of each line where possible and ignores neighbouring words outside the source span.
+
+List, data and arithmetic errors halt with 0x123 before any destination write. Transport errors retain the AXI diagnostics. During final writeback each acknowledged word invalidates its CPU cache row. A bus fault during writeback can leave a partial destination. Reset and restore external state before retrying. The first slot overwrites every live SRAM entry on restart.
+
 ## Ordered dot product
 
 The same controller supports a read-only command on `Prefill=1`. The tiled firmware checks register 46 for a capacity of 20,480 elements and stops with 0x125 if unavailable. The hardware returns zero capacity when absent.
