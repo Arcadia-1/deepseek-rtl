@@ -5,7 +5,7 @@ ROM = ../rtl/gate.hex ../rtl/silu.hex
 SIM = build/obj/Vds_soc
 AXI = build/axi/Vds_soc_axi
 VL = --x-initial unique --x-assign unique -Wno-TIMESCALEMOD -Wno-PINMISSING -Wno-DECLFILENAME
-SIM_FLAGS = $(VL) -DDS_CHECK_SRAM
+SIM_FLAGS = $(VL) -DDS_CHECK_SRAM '-DDS_ROM_ROOT="$(abspath ..)"'
 .PHONY: all env lint smoke synth chip axi-synth bridge-test audit probe axi-probe index-test tp-test boot-test
 all: chip index-test packed-test smoke
 chip: lint build/release.elf cache-test cache-proof store-test dense-test bridge-test bridge-proof
@@ -23,6 +23,7 @@ env: | build
 	uv venv --allow-existing build/venv --python 3.12
 	uv pip install --python $(PYTHON) -r requirements.txt
 lint: | build
+	$(PYTHON) ../scripts/make_rom.py --check
 	$(PYTHON) deploy/physical.py --check
 	$(PYTHON) tests/physical_test.py
 	verilator --lint-only $(VL) --top-module ds_soc_axi $(RTL)
@@ -31,6 +32,7 @@ lint: | build
 	verilator --lint-only -Wall --top-module ds_dense $(MEM) rtl/ds_dense.sv
 	verilator --lint-only -Wall --top-module ds_stream_dma rtl/ds_stream_dma.sv
 	verilator --lint-only -Wall --top-module ds_wide_dma $(MEM) rtl/ds_wide_dma.sv
+	verilator --lint-only -Wall --top-module ds_moe_mmio ../rtl/ds_pkg.sv rtl/ds_moe_mmio.sv
 	verilator --lint-only -Wall --top-module ds_store_queue rtl/ds_store_queue.sv
 	verilator --lint-only -Wall --top-module ds_axi_bridge $(MEM) rtl/ds_axi_bridge.sv rtl/ds_weight_map.sv
 	verilator --lint-only -Wall --top-module ds_icg ../rtl/ds_icg.sv
@@ -105,12 +107,17 @@ layer0: $(AXI) build/symbols.elf audit
 BURST = build/burst/Vds_soc_burst
 $(BURST): $(RTL) $(ROM) sim/axi.cpp sim/layer_trace.hpp tests/halt.hpp | build
 	verilator --cc --exe --build -j 4 -O3 $(SIM_FLAGS) -CFLAGS -DDS_BURST --top-module ds_soc_burst -Mdir build/burst $(RTL) "$(CURDIR)/sim/axi.cpp" >build/burst-cc.log 2>&1 || { tail -25 build/burst-cc.log; exit 1; }
-.PHONY: halt-test
+.PHONY: halt-test mmio-test moe-mmio-test
+moe-mmio-test: | build
+	iverilog -g2012 -s moe_mmio_test -o build/moe-mmio ../rtl/ds_pkg.sv rtl/ds_moe_mmio.sv tests/moe_mmio.sv
+	vvp build/moe-mmio
+mmio-test: moe-mmio-test halt-test
+	$(PYTHON) tests/mmio_soc.py
 halt-test: $(AXI) $(BURST)
 	iverilog -g2012 -s host_output_test -o build/host-output rtl/ds_host_output.sv tests/host_output.sv
 	vvp build/host-output
-	cd .. && full/$(AXI) --halt-test
-	cd .. && full/$(BURST) --halt-test
+	$(AXI) --halt-test
+	$(BURST) --halt-test
 .PHONY: burst-check
 burst-check: $(BURST) build/probe.elf build/moe-probe.elf build/symbols.elf audit
 	DS_TEST_RESTART=1 DS_BURST=1 $(PYTHON) tests/probe.py --axi
@@ -124,7 +131,9 @@ structural: | build
 	$(PYTHON) flow/memory.py
 burst-proof: | build
 	yosys -ql build/stream-proof.log tests/stream_contract.ys
-	@test "$$(grep -Fc 'SAT proof finished - no model found: SUCCESS!' build/stream-proof.log)" -eq 2
+	@test "$$(grep -Fc 'SAT proof finished - no model found: SUCCESS!' build/stream-proof.log)" -eq 3
+	@test "$$(grep -Fc 'Induction step proven: SUCCESS!' build/stream-proof.log)" -eq 1
+	@test "$$(grep -Fc 'SAT solving finished - model found:' build/stream-proof.log)" -eq 2
 burst-synth: | build
 	cd .. && yosys -ql full/build/burst-synthesis.log full/burst.ys >full/build/burst-errors.log 2>&1 || { tail -24 full/build/burst-synthesis.log; exit 1; }
 	cat build/burst-stat.txt
@@ -141,8 +150,12 @@ ics55-logic: toolchain
 ics55: toolchain
 	PYTHON="$(abspath $(PYTHON))" ./flow/block.sh
 
-.PHONY: burst-test dense-wide-test timing-500 ablation verify verify-real
-burst-test: | build
+.PHONY: burst-test burst-stress dense-wide-test timing-500 ablation verify verify-real
+build/stream-stress/Vds_axi_stream: ../rtl/ds_sram_dp.sv rtl/ds_axi_stream.sv tests/stream_stress.cpp | build
+	verilator -Wall --cc --exe --build -j 4 -O3 --top-module ds_axi_stream -Mdir build/stream-stress ../rtl/ds_sram_dp.sv rtl/ds_axi_stream.sv "$(CURDIR)/tests/stream_stress.cpp"
+burst-stress: build/stream-stress/Vds_axi_stream
+	$<
+burst-test: burst-stress | build
 	iverilog -g2012 -s stream_test -o build/stream $(MEM) rtl/ds_axi_stream.sv tests/stream.sv
 	vvp build/stream
 build/dense-wide/Vds_dense: $(MEM) rtl/ds_dense.sv tests/dense.cpp | build
@@ -163,7 +176,7 @@ timing-dense:
 	$(MAKE) timing-250
 ablation: smoke
 	$(PYTHON) tests/ablation.py
-verify: all halt-test tile-test dma-test dense-wide-test burst-test burst-proof cdc-test structural style ablation
+verify: all mmio-test tile-test dma-test dense-wide-test burst-test burst-proof cdc-test structural style ablation
 	$(MAKE) -C .. PYTHON="$(abspath $(PYTHON))" all
 .PHONY: cdc-test
 cdc-test: | build
@@ -172,8 +185,8 @@ cdc-test: | build
 # Compact and burst use the same memory images. Do not overwrite a running test.
 verify-real:
 	$(MAKE) -C .. PYTHON="$(abspath $(PYTHON))" checkpoint
-	DS_CURRENT_ORACLE=1 $(MAKE) boot-test axi-moe layer0
-	DS_CURRENT_ORACLE=1 $(MAKE) burst-check
+	$(MAKE) boot-test axi-moe layer0
+	$(MAKE) burst-check
 
 .PHONY: dma-test
 dma-test: | build

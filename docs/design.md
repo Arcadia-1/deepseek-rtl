@@ -1,57 +1,21 @@
-# 单 token MoE 推理芯片设计
+# Mixture of experts datapath
 
-本工程针对 [DeepSeek-V4.1-Flash-1214 的公开推理实现](model-research.md)。边界从进入 MoE 的隐藏向量到 7 个专家相加后的 BF16 向量。外部控制器选择层号和偏置种类，并在收到专家 ID 后从片外存储器提供该专家的矩阵。所有运算在单一时钟域完成，命令可以连续提交，每次最多一个在途 token。详细时序见[接口说明](interface.md)。
+The [model](model-research.md) supplies one BF16 hidden vector per MoE command. The controller selects the layer and provides the gate bias and matrix addresses. The engine returns the sum of six routed experts and one shared expert. One command is active at a time. The [integration contract](../full/hardware.md) defines the burst schedule and the [standalone interface](interface.md) describes the compact protocol.
 
-```mermaid
-flowchart LR
-  X["BF16 隐藏向量"] --> M["输入缓存"]
-  M --> G["BF16 门控点积<br/>sqrt(softplus)"]
-  M --> Q["每 32 项动态 FP8 量化"]
-  B["门控权重和偏置"] --> G
-  G --> T["保留原始分<br/>校正分选 6"]
-  T --> N["1.5 × 原始分 / 选中分数和"]
-  N --> R["专家调度器<br/>6 个路由 + 1 个共享"]
-  R -->|专家 ID| D["片外权重源"]
-  D -->|W1、W3、W2| A["8 路乘加阵列"]
-  Q --> A
-  A -->|W1、W3| S["限幅、SiLU、乘 up 和系数"]
-  N --> S
-  S --> Z["BF16 舍入、FP8 重量化"]
-  Z -->|W2 输入| A
-  A -->|W2| Y["累加 7 个专家并输出 BF16"]
-```
+## Routing and activation
 
-## 数据通路
+[ds_chip](../rtl/ds_chip.sv) converts finite inputs and gate weights of magnitude below 32 to signed Q6.24. Its 74-bit accumulator retains 48 fractional bits. Inputs below the fixed-point resolution can round to zero. The compact gate consumes one pair per cycle and the wide gate consumes four. A 4,096-segment lookup interpolates sqrt(softplus(logit)) over [−24,40). Scores below range become zero. An upper-range fault permits the firmware to retry through its alternate gate path.
 
-| RTL | 工作方式 |
-|---|---|
-| [ds_chip.sv](../rtl/ds_chip.sv) | 输入 BF16 转有符号 Q6.24。单路门控乘法器每拍接收一对数，74 位累加器保留 48 位小数。按行复用输入。分数使用 4,096 分段的 ROM 线性插值。也允许用主机提供的分数绕过整个前端。 |
-| [ds_moe.sv](../rtl/ds_moe.sv) | 384 项流式插入排序只保留最佳 6 项，比较值有 34 位。原始分用 35 位求和，16 拍移位比较除法得到 Q1.15 系数。逐个发出请求 ID，自动复用同一套投影电路。 |
-| [ds_dot8.sv](../rtl/ds_dot8.sv) | 每拍 8 个 E4M3FN 激活与 8 个 E2M1 或 E4M3FN 权重相乘。先将两类数表示为 2⁻⁹ 的整数倍。四拍精确累加形成 32 项分块，按两比例因子的指数之和移位到 Q40.24，再跨块累加。 |
-| [ds_bf_round.sv](../rtl/ds_bf_round.sv) | 每行投影结果保留 8 位有效数，最近偶数舍入。W2 每个专家先舍入，再用定点相加。最终同时给出累加值及 BF16 编码。 |
-| [ds_swiglu.sv](../rtl/ds_swiglu.sv) | gate 仅上限 10，up 双边限幅至 ±10。用 ReLU(x) − abs(x)/(1+exp(abs(x))) 计算 SiLU，1,024 个分段，步长 1/64，绝对值 16 及以上的负尾置零。依次乘 up、路由系数，再送 W2。 |
-| [ds_quant.sv](../rtl/ds_quant.sv) | 每组暂存 32 项，先舍入至 BF16 有效位，再用最大值计算 UE8M0，最后打包成 4 个 64 位字。每组收齐后用 32 周期读出。激活为零时特判，避免小比例给零引入虚假指数。 |
+[ds_moe](../rtl/ds_moe.sv) ranks 384 scores corrected with Q16.16 biases, breaking ties in favor of the lower ID. The comparison uses 34 bits. It keeps the six original scores for normalization and sums them in 35 bits. A zero sum is an error. The 16-step divider computes Q1.15 coefficients from 1.5 times each original score divided by that sum. The shared expert has ID 384 and coefficient one.
 
-### 精度范围
+[ds_swiglu](../rtl/ds_swiglu.sv) limits the gate to at most 10 and the up projection to ±10. It approximates SiLU as ReLU(x) − abs(x)/(1+exp(abs(x))) with a 1,024-segment table at spacing 1/64. The correction becomes zero for absolute values of at least 16. Both interpolation tables use Q20 nodes. The result multiplies the up projection and routing coefficient before conversion back to Q24. [ds_quant](../rtl/ds_quant.sv) rounds to BF16 precision, derives a UE8M0 scale for each group of 32 and emits four packed 64-bit words. Two alternating banks separate collection and drain.
 
-- 输入与门控权重均须有限且绝对值小于 32。原始 BF16 先转为 2⁻²⁴ 的整数倍。过小的数可能归零。门控查表范围为 [−24,40)，低于 −24 时分数舍入为零，高端越界置错。校正偏置已由外部转换为有符号 Q16.16。选中原始分之和为零时置错，防止除零。非零时官方分母中的 1e−20 小于此格式的分辨率。
-- 对 32 项块，若两个比例字节为 a、b，乘加阵列先以 2⁻¹⁸ 为单位求整数和 S，再取 `round(S × 2^(a+b−248))`。右移的中点远离零舍入。一个 40 位有符号拍和足以容纳 8 × 448² × 2¹⁸，42 位容纳 32 项。尺度有效范围要求 a+b≤259，即合成指数≤5。缩小超出分辨率的贡献归零。该限制使得 5,120 项行和及 7 个 2,304 项结果之和的 Q24 整数绝对值均小于 2⁶¹，包含 BF16 舍入余量。
-- BF16 与 E4M3FN 的有效位取最近偶数。门控 ROM 和 SiLU ROM 的节点精度为 Q20，存储基值及相邻差，构建脚本是 [make_rom.py](../scripts/make_rom.py)。SwiGLU 内的 gate 和 up 计算有 20 位小数。权重系数相乘后按最近值回到 24 位小数。
-- 参考实现的 FP32 分块运算、非线性和归约顺序与本设计存在差异。同分时硬件优先小 ID，量化也可能改变边界专家。单样本的误差不能作为其他输入、其他层或文本生成质量的保证。
+## Reduction and memory
 
-## 容量、流量与周期
+[ds_dot8](../rtl/ds_dot8.sv) decodes E4M3FN activations and E2M1 or E4M3FN weights into multiples of 2⁻⁹. Four beats form one group. The wide [dot product](../rtl/ds_dot32.sv) processes a full 32-element group. For scale bytes a and b and integer product sum S, the Q24 contribution is round(S × 2^(a+b−248)), with right-shift ties rounded away from zero. Eight products fit a signed 40-bit beat sum and 32 fit 42 bits. The limit a+b ≤ 259 bounds a 5,120-term row and seven 2,304-term expert outputs below 2⁶¹ in Q24, including rounding margin. Contributions below resolution may vanish.
 
-片内主要存储器包括 5,120×30 位门控输入、一份 640×72 位量化输入、288×72 位中间向量和 5,120×64 位输出累加存储器。输入量化器和主机旁路写入同一块同步存储器，省去 46,080 位以及原来的 640 拍重放。每笔命令重载有效输入，第一个专家覆盖输出累加区，随后的专家才读旧值。同步 [SRAM](../rtl/ds_sram_dp.sv) 和 [ROM](../rtl/ds_rom.sv) 封装给出读延迟和初始化语义。
+[ds_bf_round](../rtl/ds_bf_round.sv) rounds each projection to eight significant bits with ties to even. The W2 results for individual experts round before fixed-point addition. The first expert initializes the output array and each later expert reads and updates it. All seven results are accumulated before final BF16 output. The wide configuration uses masked vector banks, synchronous coefficient ROMs and a 5,120 × 64 accumulator. See the [instance inventory](../full/flow/memories.csv) for depths, masks and ports.
 
-点积流水线将乘法、加法树、分块指数移位和累加拆开。BF16 舍入分五级。发送和结果写回分别计数，相邻行可连续输入。W1/W3 激活与后续行重叠。量化器使用两个 32 项存储区。进入 W2 前等待最后一组量化完成，最后一个专家写回后读出最终向量。
+## Measurement boundary
 
-正式尺寸的门控点积有 1,966,080 个 MAC，7 个专家三投影有 247,726,080 个 MAC。独立 `ds_chip` 默认每拍 8 个权重，路由 FP4 占低 32 位。两种 SoC 接口都启用 `PackedFp4`，路由专家将 16 个 FP4 紧凑送入 64 位数据口。内部仍用两拍计算，比例通过独立 8 位信号传递。
-
-| 第 0 层真实权重，独立核，外部无停顿 | 实测拍数 |
-|---|---:|
-| 全部输入握手 | 32,936,960 |
-| 7 个专家的有效权重拍 | 30,965,760 |
-| 专家请求握手后至各自最后一拍权重的窗口总长 | 30,966,152 |
-| 命令握手后至全部输出完成 | 32,986,051 |
-
-[测试驱动](../tests/stream.cpp)检查权重接收窗口的有效拍占比至少为 95%。[当前结果](../reports/full.log)为 99.9987%，只统计供数充足的独立核。真实 SoC 还包括主机接口延迟、DMA、门控和固件开销。完整 SoC 的周期、误差和瓶颈见[验证报告](../full/reports/README.md)。
+The gate needs 1,966,080 MACs and the seven experts need 247,726,080 MACs per full-width command. Measure compute clocks, useful weight bytes, accepted beats and wall time separately. A standalone run with continuously available data excludes external stalls, DMA, firmware and attention. Use the [throughput model](throughput.md) for the wider system and the [worker report](https://github.com/Arcadia-1/deepseek-rtl/issues/22#issuecomment-7715245115) for dated measurements. Quantization, nonlinear approximations and reduction order can change expert selection. A single checkpoint replay cannot establish full-model quality.

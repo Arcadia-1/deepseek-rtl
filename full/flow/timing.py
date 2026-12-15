@@ -7,7 +7,8 @@ import re
 
 DIR = Path(__file__).resolve().parents[1] / 'build/ics55'
 BLOCKS = ('ds_bf_round', 'ds_dot8', 'ds_dot32', 'ds_store_queue', 'ds_quant', 'ds_swiglu',
-          'ds_stream_dma', 'ds_axi_bridge', 'ds_fp8_block', 'ds_host_output', 'ds_residual_dma')
+          'ds_stream_dma', 'ds_axi_bridge', 'ds_fp8_block', 'ds_host_output', 'ds_residual_dma',
+          'ds_moe_mmio')
 LOGIC_BLOCKS = ('ds_dense', 'ds_axi_stream', 'ds_wide_dma', 'ds_cpu_cache', 'ds_stack_ram')
 MEMORY_BLOCKS = ('ds_axi_stream', 'ds_dense', 'ds_stack_ram')
 

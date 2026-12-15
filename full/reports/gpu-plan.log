@@ -1,1 +1,0 @@
-/opt/homebrew/opt/python@3.14/bin/python3.14 -m torch.distributed.run --standalone --nproc-per-node 8 <full>/vendor/deepseek/inference/generate.py --ckpt-path /data/ds1214/tp8 --config <full>/vendor/deepseek/inference/config.json --max-new-tokens 32 --temperature 0 --thinking-mode chat --input-file <case.json>

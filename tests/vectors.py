@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 import struct
 import numpy as np
-from checkpoint import Layer0, REV, bf16, stimulus, routing
+from checkpoint import BUILD, Layer0, REV, bf16, stimulus, routing
 
 FP4 = np.array([0,.5,1,1.5,2,3,4,6,0,-.5,-1,-1.5,-2,-3,-4,-6])
 FP8 = np.array([(-1 if x&128 else 1)*(
@@ -158,7 +158,7 @@ def one(name,h,f,seed,mode='normal'):
             np.full(h//32,120,'u1'))
     y=np.zeros(h,dtype=np.int64)
     y_math=np.zeros(h,dtype=np.float64)
-    path=Path(f'build/{name}.bin')
+    path=BUILD/f'{name}.bin'
     with path.open('wb') as stream:
         stream.write(struct.pack('<16I',h,f+(int(native)<<31),*ids,*alpha))
         stream.write(bytes(10*h)) # patch the expected outputs after computing all seven
@@ -193,11 +193,11 @@ def one(name,h,f,seed,mode='normal'):
         bf_codes(as_bf(y/UNIT)).tofile(stream)
     print(f"{name} H={h} F={f} selected={ids} alpha={alpha}",flush=True)
     if full:
-        checksum=Path("reports/checkpoint-sha256.json")
-        if checksum.exists():
-            assert layer.hashes==json.loads(checksum.read_text()),"input weight hash mismatch"
-        Path("build/checkpoint-sha256.json").write_text(json.dumps(layer.hashes,indent=2,sort_keys=True)+'\n')
-        np.savez('build/reference.npz',math=bf16(y_math),exact=y,s=s,chip_s=chip_s,b=b,x=x,ids=ids,alpha=alpha,revision=REV)
+        checksum=Path(__file__).resolve().parent/'fixtures/checkpoint-sha256.json'
+        if layer.hashes!=json.loads(checksum.read_text()):
+            raise ValueError('input weight hash mismatch')
+        (BUILD/'checkpoint-sha256.json').write_text(json.dumps(layer.hashes,indent=2,sort_keys=True)+'\n')
+        np.savez(BUILD/'reference.npz',math=bf16(y_math),exact=y,s=s,chip_s=chip_s,b=b,x=x,ids=ids,alpha=alpha,revision=REV)
 
 if __name__=='__main__':
     a=argparse.ArgumentParser()

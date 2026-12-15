@@ -1,13 +1,13 @@
 """Validate the RTL stream capture, then compare it with the mathematical model."""
 import json
 import hashlib
-from pathlib import Path
+from checkpoint import BUILD
 import numpy as np
 from vectors import as_bf, bf_codes
 
-a=np.load('build/reference.npz')
-fixed=np.fromfile('build/rtl-output.i64','<i8')
-words=np.fromfile('build/rtl-output.bf16','<u2')
+a=np.load(BUILD/'reference.npz')
+fixed=np.fromfile(BUILD/'rtl-output.i64','<i8')
+words=np.fromfile(BUILD/'rtl-output.bf16','<u2')
 y=(words.astype('<u4')<<16).view('<f4').astype(np.float64)
 m=a['math']
 np.testing.assert_array_equal(fixed,a['exact'])
@@ -35,7 +35,7 @@ report=dict(model='deepseek-ai/DeepSeek-V4.1-Flash-1214',revision=str(a['revisio
 print(json.dumps(report,indent=2))
 assert len(y)==5120 and np.all(np.isfinite(y))
 assert report['bf16_vs_math']['rel_l2']<0.02, "sample regression guard (not a model accuracy claim)"
-Path('build/metrics.json').write_text(json.dumps(report,indent=2)+'\n')
-np.savetxt('build/comparison.csv',np.column_stack((np.arange(len(y)),fixed,y,m,y-m)),
+(BUILD/'metrics.json').write_text(json.dumps(report,indent=2)+'\n')
+np.savetxt(BUILD/'comparison.csv',np.column_stack((np.arange(len(y)),fixed,y,m,y-m)),
            delimiter=',',fmt=['%d','%d','%.12g','%.12g','%.12g'],comments='',
            header='row,rtl_q24_integer,rtl_bf16,reference_bf16,difference')
