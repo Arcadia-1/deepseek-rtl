@@ -3,7 +3,11 @@ set -eu
 # Run from full/. Small uses the same firmware and all 40 layers.
 strip=-Wl,--strip-all
 cpu=generic_rv32+m+c
-case "$1" in
+variant=$1
+case "$variant" in
+  *-symbols) variant=${variant%-symbols}; strip= ;;
+esac
+case "$variant" in
   small) defs=-DREDUCED ;;
   window) defs="-DREDUCED -DDS_LONG_WINDOW" ;;
   window-prefill) defs="-DREDUCED -DDS_LONG_WINDOW -DDS_PREFILL -DDS_RESIDUAL" ;;

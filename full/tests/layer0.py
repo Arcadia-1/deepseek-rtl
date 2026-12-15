@@ -17,7 +17,7 @@ import numpy as np
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'deploy'))
-from image import header,segments
+from image import elf_symbols,header,segments
 from physical import layout,program
 from run import URL
 from reference import bf,q8,sig,rms
@@ -95,20 +95,7 @@ def symbols():
     elf=executable if diagnostic else ROOT/'build/symbols.elf'
     if not diagnostic and list(segments(elf))!=list(segments(executable)):
         raise ValueError('symbol ELF differs from release')
-    d=elf.read_bytes()
-    offset=struct.unpack_from('<I',d,32)[0]
-    def section(i):return struct.unpack_from('<10I',d,offset+40*i)
-    found={}
-    for i in range(struct.unpack_from('<H',d,48)[0]):
-        s=section(i)
-        if s[1]!=2:continue
-        strings=section(s[6])[4]
-        for j in range(s[4],s[4]+s[5],s[9]):
-            name,addr,size=struct.unpack_from('<III',d,j)
-            start=strings+name
-            key=d[start:d.index(b'\0',start)].decode()
-            if key in ('residual','pre','x','y'):found[key]=(addr,size)
-    return found
+    return elf_symbols(elf, ('residual','pre','x','y'))
 
 def tensor(key):
     spec=t['layers.0.'+key]

@@ -181,6 +181,33 @@ def emit_image(out,source,ids,lookup,new,*,headers=False,small=False,prefill=Fal
     if headers:print('HEADER AUDIT ONLY. No runnable memory manifest emitted.')
     else:plan.write_text('\n'.join(mem)+'\n')
 
+def elf_symbols(fw, names):
+    # Match by symbol name only in the unstripped build with identical load
+    # segments. Every requested buffer must resolve to one defined object.
+    data=fw.read_bytes()
+    offset=struct.unpack_from('<I',data,32)[0]
+    stride,count=struct.unpack_from('<HH',data,46)
+    if stride!=40:raise ValueError('expected ELF32 section headers')
+    def section(i):
+        if not 0<=i<count:raise ValueError('invalid section index')
+        return struct.unpack_from('<10I',data,offset+stride*i)
+    found={}
+    for i in range(count):
+        sym=section(i)
+        if sym[1]!=2:continue
+        if sym[9]!=16 or sym[5]%16:raise ValueError('invalid ELF32 symbol table')
+        strings=section(sym[6])
+        for j in range(sym[4],sym[4]+sym[5],16):
+            name,addr,size,info,_,shndx=struct.unpack_from('<IIIBBH',data,j)
+            if not shndx or info&15!=1:continue
+            start=strings[4]+name
+            key=data[start:data.index(b'\0',start,strings[4]+strings[5])].decode()
+            if key in names:
+                if key in found:raise ValueError('ambiguous symbol '+key)
+                found[key]=(addr,size)
+    if set(found)!=set(names):raise ValueError('missing ELF buffers '+str(set(names)-set(found)))
+    return found
+
 def segments(fw):
     data=fw.read_bytes()
     if data[:6]!=b'\x7fELF\x01\x01' or struct.unpack_from('<H',data,18)[0]!=243 or struct.unpack_from('<I',data,24)[0]!=65536:

@@ -20,3 +20,9 @@ __pycache__/
 raw/
 tp[0-9]*/
 obj_dir/
+
+# Private inference traces
+*.f32
+trace.json
+tokens.log
+axi.log
