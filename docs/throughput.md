@@ -151,3 +151,33 @@ Require identical 30,724 binary32 words for the four pre coefficients, FFN input
 At BOS the six sums of squares cover 52,992 elements and the 64 query-key dots cover another 32,768. With line-aligned vectors these reductions alone request 59,264 Lite reads and zero writes. Each operand starting halfway into a line adds one read, with equal pointers counted once. These are design counts. They exclude CPU loads, stores, activation transfers and all matrix traffic. The [ordered dot command](../full/hardware.md#ordered-dot-product) preserves FP32 rounding order and accepts a new term only after retiring the previous one.
 
 Keep the per-image logs and snapshots in `full/build/layer0` private. Diagnostic images add `-profile` to the file prefix. Each of the three phase CSVs must reconcile all 15 phases and traffic categories with AXI totals. Hardware activation quantization is charged to each projection. The separate quant8 phase in tiled mode covers the local KV vector. Instrumentation changes code layout and adds MMIO fences. Use uninstrumented totals for performance claims and rerun the reduced prompt, long-window and official checkpoint gates separately.
+
+### Private stack experiment
+
+The clean serial residual run at [d405997](https://github.com/Arcadia-1/deepseek-rtl/issues/22#issuecomment-7723285510) attributed 1,645,681 of 1,936,911 Lite writes to the CPU stack. That count predates the ordered dot path. Measure the effect again on identical tiled firmware before enabling this option by default. The upper 8 KiB covers the two 640-element arrays of pointers and floats used during full-width attention plus 3 KiB of other stack space. The actual frame depth depends on the compiler. Deeper frames remain in external memory.
+
+On simhost, after `make -C full env` and `make -C full toolchain`, run from the repository root. Keep the BOS jobs serial within a checkout.
+
+```sh
+make -C full stack-build stack-structural stack-synth
+make -C full stack-real
+make -C full stack-profile
+cd full
+for mode in dot stack
+do
+  cmp "build/layer0/$mode-state.u32" "build/layer0/$mode-profile-state.u32"
+done
+py=build/venv/bin/python
+for name in short tail
+do
+  "$py" tests/prefill.py --stack --case "$name" --schedule serial
+  "$py" tests/prefill.py --stack --case "$name" --schedule tile
+done
+"$py" tests/prefill.py --stack --collect
+```
+
+The direct tests check masks, sweep coverage, stale probes and restart. The 16-step SAT job uses four rows and a symbolic watched word, with a separate witness for a masked store, reset and read. The SoC runs a small RV32 program against both tops to check the stack edges, a bank-zero alias and bank 16. The private build rejects any Lite address offer in the private range. Two consecutive boots additionally check soft-reset clearing without a host write.
+
+The paired BOS runs compare `build/prefill` and `build/stack` on the same inputs and ELF. Require 30,724 identical words, unchanged matrix beats and bursts, equal external writes outside the stack, lower uninstrumented cycles and fewer external stack writes. Retain the absolute targets and the two diagnostic phase tables separately. A zero count of external stack writes is not required. Charge the local SRAM reads, writes and reset sweep in the area and activity analysis. Compare elapsed time at the measured clock on each top.
+
+Reduced captures use `build/stack-cases` and the unsliced executable. They check the serial and tiled schedules on the private-stack hardware. The short independent comparison also checks residual values at every layer. These runs do not qualify the 130-position window or full checkpoint. The [ICsprout55 flow](../full/flow/README.md#memory-integration) separates memory-cut timing from checks with a real byte-masked stack macro.

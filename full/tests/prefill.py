@@ -17,6 +17,7 @@ from traces import finish, read
 from slices import PAYLOADS, Slices, exclusive, publish
 
 BINARY = ROOT/'build/prefill/Vds_soc_burst'
+CASES = ROOT/'build/prefill-cases'
 SLICED = ROOT/'build/prefill-sliced/Vds_soc_burst'
 
 
@@ -40,7 +41,7 @@ def case_dir(ids, tiled, sliced):
     tag = 'tile' if tiled else 'serial'
     long_window = len(ids)>64
     key = hashlib.sha256(bytes(ids)).hexdigest()[:12] if long_window else '-'.join(map(str,ids))
-    root = ROOT/'build'/('prefill-slices' if sliced else 'prefill-cases')
+    root = ROOT/'build/prefill-slices' if sliced else CASES
     return root/(f'window-{key}-{tag}' if long_window else f'{key}-{tag}')
 
 
@@ -124,6 +125,7 @@ def execute(work, ids, tiled, collect, sliced, cycles, lock_fd):
         if not np.isfinite(layer_errors).all() or not np.all(np.any(trace.states,axis=(2,3))):
             raise ValueError('invalid reduced residual capture')
         print('Independent reduced residual relative L2 by layer',layer_errors.tolist())
+        np.testing.assert_allclose(trace.states, states, rtol=1e-6, atol=1e-7)
         np.testing.assert_allclose(logits, ref, rtol=1e-6, atol=1e-7)
         if tokens!=ref.argmax(1).tolist() or len(tokens)!=2:
             raise ValueError('independent reference mismatch')
@@ -207,6 +209,7 @@ if __name__ == '__main__':
     cases = {'short':[3,5], 'tail':[3,5,7,11,13,17,19],
              'window':[3,5]+[2+(j*j+13*j+7*(j//5))%62 for j in range(128)]}
     parser.add_argument('--case',choices=cases)
+    parser.add_argument('--stack',action='store_true',help='use the private stack build and isolated captures')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--schedule',choices=('serial','tile'),help='capture one job for later comparison')
     mode.add_argument('--collect',action='store_true',help='compare completed jobs without rerunning the simulator')
@@ -214,6 +217,11 @@ if __name__ == '__main__':
     parser.add_argument('--sliced',action='store_true',help='collect resumed runs')
     parser.add_argument('--against-continuous',action='store_true',help='also require identical uninterrupted captures')
     args = parser.parse_args()
+    if args.stack:
+        if args.sliced or args.slice_cycles is not None:
+            parser.error('the private stack executable is unsliced')
+        BINARY = ROOT/'build/stack/Vds_soc_burst'
+        CASES = ROOT/'build/stack-cases'
     if args.slice_cycles is not None and (not args.schedule or args.slice_cycles<=0):
         parser.error('--slice-cycles needs a positive count and --schedule')
     if args.sliced and not args.collect:

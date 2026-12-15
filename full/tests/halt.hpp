@@ -15,6 +15,10 @@ static int halt_test(){
     // Reconfigure and boot after each soft clear, including a return to fault.
     struct Case { uint32_t instruction, status; };
     const Case cases[] = {
+#ifdef DS_STACK_TEST
+        {0x03ffe1b7,0},     // write a nonzero private word and stop
+        {0x03ffe1b7,0},     // check the same address after soft clear
+#endif
 #ifdef DS_PREFILL_TEST
         {0x000201b7,0x303}, // DECERR on the last dot line
         {0x000201b7,0x123}, // dirty final high word after soft clear
@@ -61,8 +65,17 @@ static int halt_test(){
             0x0030a423,              // stop with x3
             0x00202023,0x0020a223,0x0000006f,0x00000013,0x00000013
         };
-        const auto *program=dot?square:code;
-        unsigned extent=dot?sizeof square:sizeof code;
+        const bool stack=test.instruction==0x03ffe1b7;
+        const uint32_t restart[]={
+            code[0],code[1],code[2],code[3],
+            0x03ffe1b7,              // lui x3,0x03ffe
+            0x0001a203,0x0021a023,   // lw x4,0(x3) then sw x2,0(x3)
+            0x0001a283,0x0022c2b3,   // lw x5,0(x3) then xor x5,x5,x2
+            0x00526233,0x0040a423,   // stop with old word OR new mismatch
+            0x00202023,0x0020a223,0x0000006f,0x00000013
+        };
+        const auto *program=stack?restart:dot?square:code;
+        unsigned extent=stack?sizeof restart:dot?sizeof square:sizeof code;
         unsigned lines=0;
         int quiet=0;
         for(int i=0;i<20000 && quiet<256;i++){

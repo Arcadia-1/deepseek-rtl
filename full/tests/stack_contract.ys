@@ -1,0 +1,8 @@
+read_verilog -sv -formal ../rtl/ds_sram_sp.sv rtl/ds_stack_ram.sv tests/stack_contract.sv
+prep -top stack_contract -flatten
+async2sync
+chformal -lower
+memory_map
+opt_clean
+sat -verify -prove-asserts -set-assumes -seq 16
+sat -set-assumes -seq 16 -set-at 16 exercised 1 -show exercised
