@@ -43,6 +43,10 @@ static int halt_test(){
         {0x03ffe1b7,0},     // check the same address after soft clear
 #endif
 #ifdef DS_PREFILL_TEST
+        {0x810001b7,0x123}, // no RMS factor, no operand traffic
+        {0x810001b7,0x301,false,0x3f8001b7,store(41,3)}, // final group crosses map limit
+        {0x810001b7,0x303,false,0x3f8001b7,store(41,3)}, // DECERR on last split gain
+        {0x810001b7,0x123,false,0x3f8001b7,store(41,3)}, // nonfinite final gain
         {0x100601b7,0x123}, // normalized value command without a denominator
         {0x100601b7,0x123,false,0x3f0011b7,store(41,3)}, // denominator below one
         {0x100a01b7,0x123,false,0x3f8001b7,store(41,3)}, // last BF16 rounding overflows
@@ -102,7 +106,10 @@ static int halt_test(){
     cases.push_back({store(2),0});
     cases.push_back({store(5),0x120});
     const auto exercise=[&](const Case &test){
-        const uint8_t map[]={1,8,0,0,0,0,0,0,0,0,32};
+        const bool rms=test.instruction==0x810001b7;
+        const bool missing_factor=rms && test.setup==0x13;
+        const uint8_t limit=rms?(test.status==0x301?64:72):32;
+        const uint8_t map[]={1,8,0,0,0,0,0,0,0,0,limit};
         for(auto byte:map){
             if(!t.cfg_ready)throw std::runtime_error("configuration unavailable");
             t.cfg_valid=1;t.cfg_data=byte;tick();
@@ -119,6 +126,15 @@ static int halt_test(){
         const bool bad_norm=test.instruction==0x100601b7;
         const bool late_overflow=test.instruction==0x100a01b7;
         const bool values=test.instruction==0x000601b7 || bad_norm || late_overflow;
+        const uint32_t scale[]={
+            code[0],code[1],code[2],code[3],
+            test.setup,test.setup2,
+            0x00200193,store(42,3), // gain offset 2, all 8 groups split
+            0x000201b7,store(43,3), // in place at 0x20000
+            test.instruction,0x10018193, // 32 columns, slot 1
+            store(44,3),
+            0x00202023,0x0020a223,0x0000006f
+        };
         const uint32_t weighted[]={
             code[0],code[1],code[2],code[3],
             test.setup,test.setup2,
@@ -147,10 +163,10 @@ static int halt_test(){
             0x00526233,0x0040a423,   // stop with old word OR new mismatch
             0x00202023,0x0020a223,0x0000006f,0x00000013
         };
-        const auto *program=stack?restart:dot?square:values?weighted:code;
-        unsigned extent=stack?sizeof restart:dot?sizeof square:values?sizeof weighted:sizeof code;
+        const auto *program=rms?scale:stack?restart:dot?square:values?weighted:code;
+        unsigned extent=rms?sizeof scale:stack?sizeof restart:dot?sizeof square:values?sizeof weighted:sizeof code;
         const unsigned slots=late_overflow?2:1;
-        unsigned lines=0,descriptors=0;
+        unsigned lines=0,descriptors=0,gain_lines=0;
         int quiet=0;
         for(int i=0;i<20000 && quiet<256;i++){
             t.eval();
@@ -168,13 +184,24 @@ static int halt_test(){
             bool read=t.m_axi_arvalid && t.m_axi_arready;
             bool consumed=t.m_axi_rvalid && t.m_axi_rready;
             auto address=t.m_axi_araddr;
-            bool operand=(dot || values) && address>=0x20000 && address<0x20000+128*slots;
+            bool operand=(dot || values || rms) && address>=0x20000 && address<0x20000+128*slots;
             bool list=values && address>=0x30000 && address<0x30000+8*slots;
-            if(read && t.m_axi_arprot!=((operand || list || address==0) ? 0 : 4))
+            bool gain=rms && address>=(1ULL<<35);
+            if(read && t.m_axi_arprot!=((operand || list || gain || address==0) ? 0 : 4))
                 throw std::runtime_error("instruction or data read hint");
             tick();
             if(consumed)t.m_axi_rvalid=t.m_axi_rresp=0;
-            if(read && list){
+            if(read && gain){
+                if(lines!=16 || address!=(1ULL<<35)+8*((gain_lines+1)/2))
+                    throw std::runtime_error("bad split gain read");
+                gain_lines++;
+                t.m_axi_rdata=0x3f803f803f803f80ULL;
+                if(gain_lines==16){
+                    if(test.status==0x303)t.m_axi_rresp=3;
+                    else t.m_axi_rdata=0x3f803f803f807fc0ULL;
+                }
+                t.m_axi_rvalid=1;
+            }else if(read && list){
                 if(bad_norm)throw std::runtime_error("read list with invalid denominator");
                 if(address!=0x30000+8*descriptors || lines!=16*descriptors)
                     throw std::runtime_error("unexpected value descriptor");
@@ -186,11 +213,11 @@ static int halt_test(){
                     throw std::runtime_error("unexpected operand line");
                 lines++;
                 t.m_axi_rdata=0x400000003f800000ULL;
-                if(lines==16 && test.status==0x303)t.m_axi_rresp=3;
+                if(!rms && lines==16 && test.status==0x303)t.m_axi_rresp=3;
                 if(late_overflow){
                     if(lines==16)t.m_axi_rdata=0x7b0000003f800000ULL;
                     if(lines==32)t.m_axi_rdata=0x7f7f00003f800000ULL;
-                }else if(lines==16 && test.status==0x123)t.m_axi_rdata|=1ULL<<32;
+                }else if(!rms && lines==16 && test.status==0x123)t.m_axi_rdata|=1ULL<<32;
                 t.m_axi_rvalid=1;
             }else if(read && !dot && test.status==0x303 && address==0){
                 t.m_axi_rresp=3;t.m_axi_rvalid=1;
@@ -202,6 +229,9 @@ static int halt_test(){
                 t.m_axi_rvalid=1;
             }
         }
+        if(rms && (lines!=(missing_factor?0u:16u) ||
+                   gain_lines!=(missing_factor?0u:test.status==0x301?14u:16u)))
+            throw std::runtime_error("RMS traffic before halt");
         if((dot || (values && !bad_norm)) && lines!=16*slots)
             throw std::runtime_error("incomplete operand traffic");
         if(quiet!=256 || t.m_axi_rvalid)throw std::runtime_error("halt or drain timeout");

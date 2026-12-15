@@ -154,7 +154,7 @@ Keep the per-image logs and snapshots in `full/build/layer0` private. Diagnostic
 
 ### Attention value sum
 
-[The real-weight BOS measurement](https://github.com/Arcadia-1/deepseek-rtl/issues/22#issuecomment-7738967746) on parent 125cb19 reduced uninstrumented block-0 cycles from 52,316,332 to 39,358,024 by moving the weighted sum to the residual MAC. Its instrumented run still spent 16,252,425 of 39,858,245 cycles in attention heads. That phase includes rotations, scores, exponentials and normalization. This experiment moves the final 64 × 512 normalizations per full-width block into the same [value controller](../full/hardware.md#attention-value-sum). Its effect on latency remains unmeasured.
+[The real-weight BOS measurement](https://github.com/Arcadia-1/deepseek-rtl/issues/22#issuecomment-7738967746) on 125cb19 reduced uninstrumented block-0 cycles from 52,316,332 to 39,358,024 by moving the weighted sum to the residual MAC. The [matched run on 075566c](https://github.com/Arcadia-1/deepseek-rtl/issues/22#issuecomment-7743893353) moved the final 64 × 512 normalizations per full-width block into the same [value controller](../full/hardware.md#attention-value-sum). Cycles fell to 30,243,948 and external writes from 211,798 to 179,030. All 30,724 state words matched. The 30 million cycle goal remained open by 243,948 cycles. These measurements predate hardware RMS scaling.
 
 For S slots and D elements the controller reads S descriptors, S × D/2 aligned source lines and one additional line per half-line offset source. It writes D output words once per head. The 2 KiB SRAM receives S × D writes and S × D reads in raw mode including final readout. Normalization adds D local reads and D local writes and at most 13D active controller clocks per head. The CPU supplies one denominator per head and skips the normalization pass over the output. Count descriptor stores, cache invalidation and subsequent inverse rotation in the traffic measurement.
 
@@ -171,9 +171,28 @@ done
 
 The [arithmetic test](../full/tests/value_normalize.cpp) compares against native FP32 division and BF16 rounding. It requires examples where direct BF16 division would differ in both directions. The [pin-level test](../full/tests/value_soc.py) drives a 512-element head with 1, 3, 129 and 640 synthetic slots through both stack configurations, in raw and normalized modes. Require all output words, both unaligned neighbours and prelaunch poison reads to match, with identical work reads across modes, exactly 512 external writes and no weight bursts. These cases reuse three vectors and exclude scoring.
 
-Both BOS captures use the same private-stack top, tiled schedule, ordered dots and DMA sums. The `stack-raw` control uses `prefill-raw.elf` with CPU normalization. The `stack` candidate uses `prefill.elf` with normalized writeback. Require all 30,724 BOS words and weight counters to agree. Uninstrumented cycles and writes must fall with no external stack access. Report reads, both phase tables and the 30 million cycle and 313,641 write goals separately. The optional `values-real` and `values-profile` targets compare the entire value path against `stack-dot` with CPU sums and normalization.
+Both BOS captures use the same private-stack top, tiled schedule, ordered dots, RMS scaling and DMA sums. The `stack-raw` control uses `prefill-raw.elf` with CPU attention normalization. The `stack` candidate uses `prefill.elf` with normalized writeback. Require all 30,724 BOS words and matrix counters to agree. Uninstrumented cycles and writes must fall with no external stack access. Report reads, both phase tables and the 30 million cycle and 313,641 write goals separately. The optional `values-real` and `values-profile` targets compare the entire value path in `stack-cpu-rms` against `stack-dot` with CPU sums and normalization. Both of those images keep RMS scaling on the CPU.
 
 Compare elapsed time using each design's measured clock before drawing a speed conclusion. BOS has only one visible slot. Require the reduced multi-position comparisons below, the 130-position window and separate checkpoint evidence before extrapolating to long prompts.
+
+### RMS scale
+
+The instrumented 075566c run spent 6,544,257 of 30,228,256 cycles in the norm phase. This includes ordered dot products and scalar inverse square roots. The [RMS scale command](../full/hardware.md#rms-scale) targets the two products per element after the factor is known. The measured parent remains the control. The candidate needs its own measurements.
+
+Block 0 at BOS scales 5,120 + 1,280 + 512 + 5,120 elements in 24 commands. This requires 3,008 logical reads of four gains each. Depending on alignment those become 3,008 to 6,016 Lite reads in place of 12,032 scalar weight loads. The vector path adds 6,016 aligned input line reads plus one per half-line offset chunk and writes 12,032 words. Count CPU cache misses separately in the complete run. The shared SRAM performs two reads and two writes per element. Matrix burst counts must remain unchanged.
+
+Run serially on simhost after environment setup, using a clean checkout.
+
+```sh
+make -C full stack-build rms-soc-test
+make -C full rms-real rms-profile
+for mode in stack-cpu-rms stack
+do
+  cmp "full/build/layer0/$mode-state.u32" "full/build/layer0/$mode-profile-state.u32"
+done
+```
+
+The [RV32 test](../full/tests/rms_soc.py) covers both tiled tops, five vector lengths and four gain alignments. Each run crosses a 4 GiB offset boundary, reads warm cache lines before and after the command, checks neighbours and counts split Lite transactions. This isolates scaling with a supplied factor. The BOS experiment includes the full reduction. Use the same stack simulator and normalized attention in both arms. Compare `stack-cpu-rms` with `stack` for exact state, equal writes, zero external stack access, unchanged matrix traffic and lower uninstrumented cycles and reads. Record the absolute cycle and write goals separately. Reconcile both phase tables. Repeat the reduced serial and tiled comparisons below and measure physical timing before drawing conclusions about throughput.
 
 ### Private stack experiment
 

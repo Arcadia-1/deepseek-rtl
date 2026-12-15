@@ -299,14 +299,21 @@ stack-profile: $(STACK) $(PREFILL) build/prefill-profile.elf audit
 .PHONY: values-soc-test values-real values-profile normalize-real normalize-profile
 values-soc-test: $(STACK) $(PREFILL)
 	$(PYTHON) tests/value_soc.py
-values-real: $(STACK) build/prefill.elf build/prefill-symbols.elf build/prefill-dot.elf build/prefill-dot-symbols.elf audit
+values-real: $(STACK) build/prefill-cpu-rms.elf build/prefill-cpu-rms-symbols.elf build/prefill-dot.elf build/prefill-dot-symbols.elf audit
 	$(PYTHON) tests/residual_real.py --values
-values-profile: $(STACK) build/prefill-profile.elf build/prefill-dot-profile.elf audit
+values-profile: $(STACK) build/prefill-cpu-rms-profile.elf build/prefill-dot-profile.elf audit
 	$(PYTHON) tests/residual_real.py --values --profile
 normalize-real: $(STACK) build/prefill.elf build/prefill-symbols.elf build/prefill-raw.elf build/prefill-raw-symbols.elf audit
 	$(PYTHON) tests/residual_real.py --normalize
 normalize-profile: $(STACK) build/prefill-profile.elf build/prefill-raw-profile.elf audit
 	$(PYTHON) tests/residual_real.py --normalize --profile
+.PHONY: rms-soc-test rms-real rms-profile
+rms-soc-test: $(STACK) $(PREFILL)
+	$(PYTHON) tests/rms_soc.py
+rms-real: $(STACK) build/prefill.elf build/prefill-symbols.elf build/prefill-cpu-rms.elf build/prefill-cpu-rms-symbols.elf audit
+	$(PYTHON) tests/residual_real.py --rms
+rms-profile: $(STACK) build/prefill-profile.elf build/prefill-cpu-rms-profile.elf audit
+	$(PYTHON) tests/residual_real.py --rms --profile
 stack-structural: | build
 	sed -e 's/^hierarchy /chparam -set Prefill 1 -set StackRam 1 ds_soc_burst; hierarchy /' -e 's@build/hierarchy.json@build/stack-hierarchy.json@' flow/structural.ys >build/stack.ys
 	cd .. && yosys -ql full/build/stack-structural.log full/build/stack.ys

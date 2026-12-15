@@ -42,9 +42,9 @@ struct Bench {
         t.clk=1;t.eval();t.sum_rdata=rd;t.clk=0;t.eval();
     }
     void reset(){
-        t.rst_n=0;t.active=1;t.write_reg=t.ram_ready=0;
+        t.rst_n=0;t.active=1;t.write_reg=t.ram_ready=t.gain_ready=0;
         tick();tick();t.rst_n=1;
-        require(!t.busy && !t.fault && !t.ram_valid,"bad reset");
+        require(!t.busy && !t.fault && !t.ram_valid && !t.gain_valid,"bad reset");
     }
     void reg(unsigned addr,uint32_t data,bool full=true){
         t.write_reg=1;t.full_word=full;t.reg_id=addr;t.arg=data;tick();t.write_reg=0;
@@ -55,7 +55,7 @@ struct Bench {
     }
     void check_bad(){
         for(int i=0;i<10;i++){
-            require(!t.ram_valid,"invalid descriptor issued traffic");
+            require(!t.ram_valid && !t.gain_valid,"invalid descriptor issued traffic");
             tick();
         }
         require(t.busy && t.fault,"missing sticky fault");
@@ -326,6 +326,123 @@ struct Bench {
         run(32,true);dot(r,v,32);
         values(64,4,false);
     }
+    static constexpr uint64_t gain_base=0x12abfffffffeULL;
+    static unsigned scale_cmd(unsigned n,uint64_t base){
+        return 0x80000000u|((n/32)<<24)|unsigned(base>>32);
+    }
+    void scale_setup(unsigned n,uint64_t base,unsigned x,uint32_t factor){
+        reg(1,factor);reg(2,uint32_t(base));reg(3,x);reg(4,scale_cmd(n,base));
+    }
+    enum Mode { Normal, Dirty, BadX, BadGain, FirstOverflow, SecondOverflow, NarrowOverflow, Interrupt };
+    void scale(unsigned n,unsigned x,uint64_t base,bool stall,Mode mode=Normal){
+        std::fill(mem.begin(),mem.end(),0x7fc0ffffu);
+        std::vector<uint32_t> gains(n),want(n),first(n);
+        uint32_t factor=mode==NarrowOverflow?0x3f806000u:mode==FirstOverflow?bits(2.f):0x3f123457u;
+        for(unsigned j=0;j<n;j++){
+            auto sample=[&](){
+                return bf(std::ldexp(float(int(rng()%65537)-32768),int(rng()%81)-56));
+            };
+            uint32_t &input=mem.at(x/4+j);
+            input=sample();gains[j]=sample();
+            if(j<4){
+                input=j<2?0x80000000u:0x00010000u;
+                gains[j]=bits(j&1?-1.f:1.f);
+            }
+            if(j==n-1){
+                if(mode==Dirty)input|=1;
+                if(mode==BadX)input=0x7f800000;
+                if(mode==BadGain)gains[j]=0x7fc00000;
+                if(mode==FirstOverflow || mode==SecondOverflow || mode==NarrowOverflow){
+                    input=0x7f7f0000;
+                    gains[j]=bits(mode==SecondOverflow?2.f:1.f);
+                }
+            }
+            volatile float p=value(input)*value(factor);
+            first[j]=bits(p);
+            want[j]=bf(p*value(gains[j]));
+        }
+        sum_reads=sum_writes=0;
+        scale_setup(n,base,x,factor);
+        unsigned reads=0,groups=0,writes=0,cycles=0;
+        unsigned lines=n/2+bool(x&4);
+        bool hold_ram=false,hold_gain=false;
+        while(t.busy && !t.fault){
+            require(++cycles<n*60,"RMS timeout");
+            require(!(t.gain_valid && t.ram_valid),"dual Lite request");
+            require((!hold_ram || t.ram_valid) && (!hold_gain || t.gain_valid),"lost RMS request");
+            t.ram_ready=!stall || (rng()&3)==0;
+            t.gain_ready=!stall || (rng()&7)==0;
+            hold_ram=t.ram_valid && !t.ram_ready;
+            hold_gain=t.gain_valid && !t.gain_ready;
+            if(t.ram_valid && !t.ram_strb){
+                unsigned addr=reads?(x&~7u)+8*reads:x;
+                require(reads<lines && t.ram_addr==addr && !groups,"RMS input line");
+                unsigned k=(addr&~7u)/4;
+                t.ram_rdata=uint64_t(mem.at(k+1))<<32|mem.at(k);
+                if(t.ram_ready)reads++;
+            }else if(t.ram_valid){
+                require(mode==Normal && sum_writes==2*n && groups==n/4 && writes<n &&
+                        t.ram_strb==15 && t.ram_addr==x+4*writes && t.ram_wdata==want[writes],
+                        "premature or incorrect RMS store");
+                if(t.ram_ready)writes++;
+            }
+            if(t.gain_valid){
+                require(reads==lines && groups<n/4 && t.gain_addr==base+8*groups,"RMS weight order");
+                if(!groups)require(sum_writes==n && !sum_reads,"early RMS gain");
+                t.gain_data=0;
+                for(unsigned k=0;k<4;k++)
+                    t.gain_data|=uint64_t(gains[4*groups+k]>>16)<<(16*k);
+                if(t.gain_ready)groups++;
+            }
+            if(mode==Interrupt && sum_writes>n+3){reset();return;}
+            tick();
+            if(sum_writes && sum_writes<=n)
+                require(partial[sum_writes-1]==first[sum_writes-1],"RMS first rounding");
+        }
+        t.gain_ready=t.ram_ready=0;
+        if(mode!=Normal){
+            require(mode!=Interrupt && t.fault && !writes,"missing RMS fault or interrupt");
+            if(mode==Dirty || mode==BadX || mode==FirstOverflow)
+                require(!groups,"second pass after RMS fault");
+            else require(sum_reads==n && sum_writes==2*n-1,"RMS last-column retirement");
+            check_bad();
+            return;
+        }
+        require(!t.fault && !hold_ram && !hold_gain && reads==lines && groups==n/4 &&
+                writes==n && sum_reads==2*n && sum_writes==2*n,"RMS traffic");
+        if(!stall)require(cycles<=n*4+n/4+32,"RMS throughput");
+    }
+    void scale_tests(){
+        reset();
+        partial.fill(0x7fc00000);
+        for(unsigned n=32;n<=512;n+=32){
+            scale(n,v,0x10000000000ULL,false);
+            scale(n,r,gain_base,true);
+        }
+        scale(32,r,0x3fffffffffc0ULL,false); // exact shard offset limit
+        reg(2,uint32_t(gain_base));reg(3,v);reg(4,scale_cmd(32,gain_base));check_bad();
+        for(auto p:{0ULL,0x400000000000ULL,0x10000000001ULL,0x1ffffffffc2ULL}){
+            reset();scale_setup(32,p,v,bits(1.f));check_bad();
+        }
+        for(auto addr:{0xfffcu,0x10002u,0x03dfff84u,0x03ffe000u,0xffffff80u}){
+            reset();scale_setup(32,gain_base,addr,bits(1.f));check_bad();
+        }
+        for(auto f:{0u,0x80000000u,0xbf800000u,0x7fc00000u,0x7f800000u}){
+            reset();scale_setup(32,gain_base,v,f);check_bad();
+        }
+        for(auto cmd:{0x80000100u,0x91000100u,0x81010100u,0x81020100u,0x81100100u,0xa1000100u}){
+            reset();reg(1,bits(1.f));reg(2,0);reg(3,v);reg(4,cmd);check_bad();
+        }
+        reset();reg(1,bits(1.f));scale_setup(32,gain_base,v,bits(1.f));check_bad();
+        reset();reg(1,bits(1.f));reg(3,v);reg(4,scale_cmd(32,gain_base));check_bad();
+        reset();reg(1,bits(1.f));reg(2,0);reg(4,scale_cmd(32,gain_base));check_bad();
+        for(auto mode:{Dirty,BadX,BadGain,FirstOverflow,SecondOverflow,NarrowOverflow,Interrupt}){
+            reset();scale(32,r,gain_base,true,mode);
+        }
+        scale(512,v,gain_base,true);
+        values(32,2,false);scale(32,v,gain_base,false);dot(v,v,32);
+        run(32,true);
+    }
     void run(unsigned n,bool expand){
         std::array<float,20> c{};
         auto next=[&](){return std::ldexp(float(int(rng()%131073)-65536),-16);};
@@ -402,7 +519,8 @@ int main(){
     b.reset();b.setup(32,0);b.t.ram_ready=1;b.t.ram_rdata=0;
     for(int i=0;i<7;i++)b.tick();
     b.reset();b.run(64,true);
-    b.dot_tests();b.value_tests();b.t.final();
+    b.dot_tests();b.value_tests();b.scale_tests();b.t.final();
+    std::cout<<"PASS RMS scale 32..512, FP32 products, BF16 writeback, stalls, faults and reset\n";
     std::cout<<"PASS attention value DMA, 1..640 slots, raw and normalized, late overflow, stalls and recovery\n";
     std::cout<<"PASS ordered BF16 dots 32..20480, line reuse, alias, reset and faults\n";
     std::cout<<"PASS residual DMA 32/64/5120 columns, stalls, in-place updates, reset and faults\n";

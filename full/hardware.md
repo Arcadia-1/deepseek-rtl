@@ -160,7 +160,21 @@ The same controller supports a read-only command on `Prefill=1`. The tiled firmw
 
 The controller uses one aligned 64-bit RAM read per touched line per operand. Identical pointers fetch one stream for a sum of squares. Each input is a finite BF16 value in bits 31–16 with bits 15–0 clear. Unused neighbors outside the span are ignored. Starting at +0, process indices in ascending order. Round each product and each sum separately to binary32 with ties to even. The next term waits for the preceding rounded sum. There is no final BF16 rounding, RAM write or cache invalidation. A bad command, operand or overflow raises 0x123. An AXI read response error raises 0x303 through the bridge.
 
-The firmware uses this command for the sum in RMS normalization, attention query-key products and sparse index scores. The inverse square root, RMS scaling, rotary embeddings, exponentials and softmax denominator still execute in firmware. Tiled firmware uses the value command for reduction and normalization. Serial firmware remains an independent software control.
+The firmware uses this command for the sum in RMS normalization, attention query-key products and sparse index scores. The inverse square root, rotary embeddings, exponentials and softmax denominator still execute in firmware. Tiled firmware uses the value command for attention reduction and normalization. Serial firmware remains an independent software control.
+
+## RMS scale
+
+Tiled firmware computes a single positive binary32 factor r from the **entire** ordered sum of squares, vector length and epsilon before modifying the input. It then processes up to 512 elements per command, including a shorter final chunk when needed. This applies to hidden, rank, KV, compressed, index and final output normalization. The standalone RMS calls without a learned gain retain their previous behavior.
+
+1. Write exactly one finite positive FP32 factor to register 41. Write the low 32 bits of the logical gain byte address to 42 and the in-place work RAM byte address to 43.
+2. Write `0x80000000 | ((N / 32) << 24) | (gain >> 32)` to 44. Bits 30–29 and 23–16 must be zero. N is a multiple of 32 from 32 through 512. The low 16 bits encode the slot and high offset byte. Supply the factor and both pointers anew for each chunk.
+3. Read register 41 as a completion fence before accessing the result. CPU stores drain before launch. Each acknowledged DMA store invalidates the corresponding CPU cache line.
+
+The work vector contains finite BF16 values padded with 16 low zeros and must be word aligned within [0x10000, 0x03E00000). The gains are contiguous little-endian BF16 values in one mapped slot from 1 to 63. The logical offset must be even. Firmware checks that the full tensor stays in its slot. RTL checks the chunk against the 40-bit offset limit and the bridge checks each eight-byte read against the configured length. A group crossing a line uses two aligned Lite reads. The CPU page, matrix bases and burst stream are independent of this command.
+
+The first pass writes `FP32(x[j] * r)` into the same 512 × 32 SRAM used for attention. The second pass fetches four gains per request and feeds each local FP32 word back to the shared multiplier. It replaces that word with `BF16(FP32(product[j] * gain[j]))` in the high half. Both products and the BF16 conversion round separately to nearest even with gradual underflow and signed zero. The controller drains the final product before external writeback. A reset discards outstanding local results. The next first pass overwrites the entire live range.
+
+Malformed setup, dirty padding, nonfinite operands or overflow raise 0x123 before the current chunk writes anything externally. Unmapped or out-of-range gain reads and AXI response errors keep the bridge diagnostics. Earlier chunks can already be committed. A store failure can also leave the current chunk partially updated. Reset and restore the original work state before retrying.
 
 ## Arithmetic and schedule
 
