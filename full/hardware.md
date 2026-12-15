@@ -72,8 +72,18 @@ The [MMIO controller](rtl/ds_moe_mmio.sv) advances on accepted CPU transactions.
 
 1. For native routing, write H activations to register 10. Then supply either 384 individual rows or the wide bias table. Write both halves of base zero after the last activation and again for every row launch. In table mode provide exactly 384 biases followed by a single launch. Reading the capability does not advance the table. Do not mix the two modes.
 2. For bypass routing, send 384 scores followed by H/8 packed activation words. Each write to register 10 must have its own upper half from register 28. Supply register 29 once at the start of each four-word activation group. No gate DMA runs in bypass mode.
-3. Read register 12 exactly once for each expert. After that read, write all 12 halves of the six pointers to registers 16–27 in any order. Start the expert with register 13. A previous expert's addresses cannot authorize a new transfer. Dense and projection launches also consume pointer validity. Address freshness does not establish tensor identity or shape.
+3. Read register 12 and check for a native retry before indexing any expert descriptor. For each real expert, write all 12 halves of the six pointers to registers 16–27 in any order after consuming its ID. Start the expert with register 13. A previous expert's addresses cannot authorize a new transfer. Dense and projection launches also consume pointer validity. Address freshness does not establish tensor identity or shape.
 4. After each routed launch, the next expert-ID read can wait for the previous DMA to drain. Only the shared expert launch enables result reads. Consume H words from register 14 before emitting a token, starting another MoE command or stopping successfully. A nonzero software error can still terminate an interrupted operation. Missing external responses require the system timeout described above.
+
+### Native gate retry
+
+A native BF16 operand outside the fixed-point range or a gate logit of at least 40 invalidates the entire routing decision. Finish sending the gate, including the final row. The first read of register 12 then returns **0x000001FF** with register 15 equal to **0x10**. This consumes the retry response. Skip registers 13 and 14 for this attempt. Rebuild the firmware and RTL together.
+
+The [firmware](fw/main.c) runs the BF16 gate through the dense engine, computes corrected scores, and writes register 9 with the original H and F and bit 16 set. This starts a new bypass command and clears the frontend error. Until then, a token write, clean stop, another native command or mismatched dimensions halt with 0x126. A nonzero error stop remains legal. Only the first native response may request retry. An unexpected response stops the firmware with 0x181. Expert errors after a valid dispatch are terminal.
+
+Avoiding one discarded full-width expert sequence saves 247,726,080 MACs and 135 MiB of matrix payload before scales and bus padding. This applies only to failed native routes. The second gate pass and one complete expert sequence remain. No frequency or token-rate improvement is inferred.
+
+On simhost, `make -C full moe-retry-test` runs compact and burst [pin tests](tests/moe_retry.py) with synthetic H=F=32. After `make -C full stack-build`, run `full/build/venv/bin/python full/tests/moe_retry.py --tops prefill stack` for the other two configurations. Compare the last-row 39.75 and 40 boundary, direct bypass, and a bad shared W2 scale after retry. Check both output data and exact AXI traffic.
 
 ### Compressed cache
 

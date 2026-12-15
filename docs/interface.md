@@ -26,3 +26,9 @@
 - out_bf16 为对 out_data 再做一次 BF16 最近偶数舍入后的编码，二者共享同一握手。
 
 - `PackedFp4=0` 是独立验证的默认兼容模式。SoC 设为 1，路由专家每拍在 64 位中自低到高打包 16 个 E2M1，连续两拍共用同一比例，每位专家 `3HF/16` 个传输。内部阵列每拍仍做 8 个乘加。共享专家、激活和门控的格式不变。
+
+## Native gate retry
+
+For a direct instance of `ds_moe`, tie `route_fault` low when supplying host scores. The native `ds_chip` frontend drives this input from its sticky range error. The core samples it on the accepted final native score, after all 384 gate rows. A failed route returns **one** response with `req_id=511`, `req_alpha=0` and `ds_chip.error[4]=1`. The response stays stable until `req_ready`. That handshake completes the failed command with a one-cycle `done` pulse. Do not send expert matrices or expect output rows. Reset may discard a stalled response. The next accepted command clears the error.
+
+IDs 0–383 and 384 retain their routed and shared meanings on successful commands. A host processing the retry must use the original activation and recompute the gate before submitting a bypass command. See the [SoC protocol](../full/hardware.md#native-gate-retry) for the firmware and MMIO requirements.

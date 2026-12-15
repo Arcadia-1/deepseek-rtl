@@ -70,6 +70,12 @@ static void run(Vds_chip& d, const std::string& path, bool stalls,
             bytes[9*i]=0; bytes[9*i+1]=0x40; // x=w=2 forces logit>=40
         }
     }
+    if (fault==8 || fault==9) {
+        // Fault only on the final lane of the final gate row.
+        bytes[9*(pre-1)]=0x80; bytes[9*(pre-1)+1]=0x7f;
+    }
+    const bool retry=fault>=6;
+    unsigned retry_stalls=0, retry_accepts=0;
     d.host_gate=!native;
     command(d,h/32,f/32);
     uint32_t cycles=0, sent=0, received=0, dispatch=0;
@@ -128,8 +134,21 @@ static void run(Vds_chip& d, const std::string& path, bool stalls,
 #endif
         }
         d.req_ready=(r>>3)&1;
+        if (retry && retry_stalls<23) d.req_ready=0;
         d.out_ready=(r>>4)&1;
         d.eval();
+        if (retry && d.req_valid) {
+            check(sent==pre && d.req_id==511 && !d.req_alpha && d.error==16,
+                  "bad native retry response");
+            check(!d.in_ready && !d.cmd_ready && !d.out_valid,"retry accepted concurrent work");
+            if (!d.req_ready) ++retry_stalls;
+            else ++retry_accepts;
+            if (fault==9 && retry_stalls==23) {
+                reset(d);
+                std::puts("PASS reset with stalled native gate retry");
+                return;
+            }
+        }
         if (req_held) check(d.req_valid && d.req_id==last_id && d.req_alpha==last_coeff,
                             "unstable dispatch during stall");
         if (out_held) check(d.out_valid && d.out_data==last_out && d.out_bf16==last_bf,"unstable output during stall");
@@ -137,7 +156,7 @@ static void run(Vds_chip& d, const std::string& path, bool stalls,
         out_held=d.out_valid && !d.out_ready;
         last_id=d.req_id; last_coeff=d.req_alpha; last_out=d.out_data; last_bf=d.out_bf16;
         const bool accepted=d.in_valid && d.in_ready;
-        if (d.req_valid && d.req_ready) {
+        if (d.req_valid && d.req_ready && !retry) {
             check(dispatch<7 && sent==allowed,"weight request out of sequence");
             if (fault!=3 && fault<6) {
                 check(d.req_id==meta[2+dispatch] && d.req_alpha==meta[9+dispatch],
@@ -166,12 +185,17 @@ static void run(Vds_chip& d, const std::string& path, bool stalls,
             reset(d); std::puts("PASS reset during second expert"); return;
         }
     }
-    check(sent==total && dispatch==7 && received==h,"wrong transaction counts");
-    if (fault) {
-        unsigned must[]={0,2,4,8,2,4,16,16};
+    if (retry) {
+        check(retry_accepts==1 && retry_stalls>=23 && sent==pre && !dispatch && !received &&
+              !packets && d.cmd_ready && !d.req_valid && d.error==16,"incorrect retry retirement");
+        std::printf("PASS native fault %d, one retry after %u stalls, no experts or outputs\n",
+                    fault,retry_stalls);
+    } else check(sent==total && dispatch==7 && received==h,"wrong transaction counts");
+    if (fault && !retry) {
+        unsigned must[]={0,2,4,8,2,4};
         check((d.error&must[fault])==must[fault],"missing error flag "+std::to_string(fault));
         std::printf("PASS fault injection %d, flags=0x%x\n",fault,d.error);
-    } else {
+    } else if (!retry) {
         check(!d.error,"unexpected error");
         std::printf("PASS %s %ux%u requests=%u inputs=%u outputs=%u mismatches=0 cycles=%u stalls=%d\n",
                     path.c_str(),h,f,dispatch,sent,received,cycles,stalls);
@@ -190,6 +214,7 @@ static void run(Vds_chip& d, const std::string& path, bool stalls,
     }
     d.in_valid=0; d.req_ready=0; d.out_ready=0;
     tick(d); check(!d.done && d.cmd_ready && !d.out_valid,"did not return idle");
+    if (retry) check(d.error==16 && !d.req_valid,"retry lost status or repeated request");
 }
 int main(int argc,char** argv) try {
     Verilated::commandArgs(argc,argv);
@@ -204,7 +229,7 @@ int main(int argc,char** argv) try {
     } else {
         illegal(d);
         for (int fault : {-1,1,2,3,4,5}) run(d,"build/v0.bin",true,fault);
-        for (int fault : {6,7}) run(d,"build/v9.bin",true,fault);
+        for (int fault : {6,7,9,8}) run(d,"build/v9.bin",true,fault);
         for (int i=0;i<=10;++i) run(d,"build/v"+std::to_string(i)+".bin",true);
     }
     d.final();

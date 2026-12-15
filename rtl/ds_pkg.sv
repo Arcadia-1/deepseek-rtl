@@ -13,6 +13,8 @@ package ds_pkg;
         ProjectionSrc = 32, ProjectionLaunch = 40,
         MixCoeff = 41, DotStart = 45, DotCapacity = 46;
     localparam logic [31:0] AccessFault = 32'h126;
+    // Outside the 0..384 expert space. This response consumes no matrix.
+    localparam logic [8:0] RetryGate = 9'd511;
 
     /* verilator lint_on UNUSEDPARAM */
     // Static direction and feature checks. Capacity reads remain legal

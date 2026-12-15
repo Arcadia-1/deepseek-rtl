@@ -260,6 +260,7 @@ module ds_chip #(
     ds_moe #(.Wide(Wide)) core (
         .clk(clk),
         .rst_n(rst_n),
+        .route_fault(front_error),
         .cmd_valid(cmd_valid),
         .cmd_ready(cmd_ready),
         .hidden_blocks(hidden_blocks),
