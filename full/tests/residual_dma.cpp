@@ -77,7 +77,7 @@ struct Bench {
     void launch_dot(unsigned a,unsigned b,unsigned n){
         reg(2,a);reg(3,b);reg(5,n);
     }
-    void dot(unsigned a,unsigned b,unsigned n,bool invalid=false){
+    void dot(unsigned a,unsigned b,unsigned n,bool invalid=false,bool no_stalls=false){
         float expected=0;
         std::vector<unsigned> requests;
         for(unsigned j=0;j<n;j++){
@@ -94,7 +94,9 @@ struct Bench {
         while(t.busy && !t.fault){
             require(++cycles<100*n,"dot timeout");
             require(!t.ram_strb && (!held || t.ram_valid),"dot write or lost offer");
-            t.ram_ready=(rng()&3)==0;
+            require(!t.sum_re && !t.sum_we && !t.gain_valid,"dot used another memory port");
+            if(cycles>1)require(!t.dot_result,"early dot publication");
+            t.ram_ready=no_stalls || (rng()&3)==0;
             held=t.ram_valid && !t.ram_ready;
             if(t.ram_valid){
                 require(reads<requests.size() && t.ram_addr==requests[reads],"dot RAM order");
@@ -106,8 +108,39 @@ struct Bench {
         }
         t.ram_ready=0;
         require(!held && !t.ram_valid && t.fault==invalid,"dot completion");
-        if(invalid){check_bad();return;}
+        if(invalid){
+            require(!t.dot_result,"failed dot published a partial sum");
+            check_bad();return;
+        }
         require(reads==requests.size() && t.dot_result==bits(expected),"dot count or FP32 result");
+        // One descriptor check, the initial line(s), issue, N-1 gaps
+        // of seven clocks, then ten clocks to retire the last result.
+        if(no_stalls)require(cycles==7*n+6+(a!=b),"ordered dot issue or drain latency");
+    }
+    void stalled_overflow(unsigned a,unsigned b,bool interrupt){
+        reset();
+        launch_dot(a,b,32);
+        tick(); // descriptor check
+        t.ram_ready=1;
+        t.ram_rdata=0x7f7f00007f7f0000ULL;
+        for(unsigned addr:{a,b}){
+            require(t.ram_valid && !t.ram_strb && t.ram_addr==addr,"first pair");
+            tick();
+        }
+        t.ram_ready=0;
+        tick(); // the first product overflows while the next line stalls
+        unsigned next=(a&4)?a+4:b+4;
+        for(int i=0;i<35;i++){
+            require(t.ram_valid && t.ram_addr==next && !t.ram_strb &&
+                    !t.gain_valid && t.busy && !t.fault && !t.dot_result,
+                    "lost outstanding read on product overflow");
+            tick();
+        }
+        if(interrupt){reset();return;}
+        t.ram_ready=1;t.ram_rdata=0;
+        tick();
+        require(t.fault && !t.ram_valid && !t.dot_result,"overflow lost during drain");
+        check_bad();
     }
     void dot_tests(){
         reset();
@@ -119,6 +152,7 @@ struct Bench {
                     mem[addr/4+j]=bf(x);
                 }
                 dot(a,b,n);
+                dot(a,b,n,false,true);
             }
         }
         // Switch modes without reset. Successful commands consume both pointers.
@@ -166,6 +200,15 @@ struct Bench {
         dot(r,r,32,true); // product overflow
         reset();mem[r/4+1]=0x7f7f0000;
         dot(r,v,32,true); // sum overflow
+        // The penultimate product can fail while the final one is in
+        // flight. A valid result for the older term cannot release the CPU.
+        reset();
+        std::fill(mem.begin(),mem.end(),0x3f800000u);
+        mem[v/4+30]=0x7f7f0000;
+        dot(v,v,32,true,true);
+        stalled_overflow(r,v,false);
+        stalled_overflow(r-4,v+4,false);
+        stalled_overflow(r,v+4,true);
         reset();
         std::fill(mem.begin(),mem.end(),0x80000000u);
         dot(r,v,32);
@@ -522,6 +565,6 @@ int main(){
     b.dot_tests();b.value_tests();b.scale_tests();b.t.final();
     std::cout<<"PASS RMS scale 32..512, FP32 products, BF16 writeback, stalls, faults and reset\n";
     std::cout<<"PASS attention value DMA, 1..640 slots, raw and normalized, late overflow, stalls and recovery\n";
-    std::cout<<"PASS ordered BF16 dots 32..20480, line reuse, alias, reset and faults\n";
+    std::cout<<"PASS ordered BF16 dots 32..20480, seven-cycle issue, line reuse, alias, stalled overflow and reset\n";
     std::cout<<"PASS residual DMA 32/64/5120 columns, stalls, in-place updates, reset and faults\n";
 }

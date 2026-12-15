@@ -2,10 +2,10 @@
 // Both operations round separately to nearest even. A multiply-only input
 // seeds an expansion row. The pipeline accepts one independent term per cycle.
 module ds_mix_mac (
-    input logic clk, rst_n, issue, multiply_only,
+    input logic clk, rst_n, issue, multiply_only, ordered,
     input logic [31:0] coefficient, accumulator,
     input logic [15:0] sample,
-    output logic valid, fault,
+    output logic valid, fault, ordered_ready, last_valid,
     output logic [31:0] result
 );
     function automatic [7:0] effective(input logic [7:0] e);
@@ -19,9 +19,16 @@ module ds_mix_mac (
     wire sign_product = coefficient[31] ^ sample[15];
     logic [31:0] product;
     logic signed [9:0] product_base;
-    logic [31:0] prior[0:3];
+    logic [31:0] prior[0:2];
+    logic [31:0] addend;
     logic [3:0] negative, invalid;
     logic [9:0] accepted;
+    // An ordered term enters the adder four clocks after issue. Its
+    // predecessor writes the feedback register ten clocks after issue,
+    // so launches seven clocks apart see the rounded sum on the next edge.
+    // Keep ordered asserted through stalls and the final retirement.
+    assign ordered_ready = !(|accepted[5:0]);
+    assign last_valid = valid && !(|accepted[8:0]);
     always_ff @(posedge clk) begin
         if (!rst_n) accepted <= 0;
         else accepted <= {accepted[8:0],issue};
@@ -30,13 +37,18 @@ module ds_mix_mac (
             product_base <= $signed({2'b0,effective(coefficient[30:23])}) +
                             $signed({2'b0,effective(sample[14:7])}) - 10'sd127;
             // Adding a zero of matching sign preserves either signed zero.
-            prior[0] <= multiply_only ? {sign_product,31'd0} : accumulator;
+            if (!ordered) prior[0] <= multiply_only ? {sign_product,31'd0} : accumulator;
         end
         negative <= {negative[2:0],sign_product};
         invalid <= {invalid[2:0],(&coefficient[30:23]) || (&sample[14:7]) ||
-                                   (!multiply_only && (&accumulator[30:23]))};
-        for (integer i=1; i<4; i=i+1)
-            if (accepted[i-1]) prior[i] <= prior[i-1];
+                                   (!ordered && !multiply_only && (&accumulator[30:23]))};
+        for (integer i=1; i<3; i=i+1)
+            if (accepted[i-1] && !ordered) prior[i] <= prior[i-1];
+        // Reuse the last addend register. An empty non-ordered cycle
+        // before a reduction seeds +0. A bubble within it holds the sum.
+        if (!rst_n) addend <= 0;
+        else if (!ordered) addend <= accepted[2] ? prior[2] : 32'd0;
+        else if (valid) addend <= result;
     end
 
     wire [30:0] rounded_product;
@@ -44,7 +56,7 @@ module ds_mix_mac (
         .clk(clk), .magnitude(product), .base(product_base), .result(rounded_product)
     );
     wire [31:0] a = {negative[3],rounded_product};
-    wire [31:0] b = prior[3];
+    wire [31:0] b = addend;
     wire [31:0] hi = a[30:0]>=b[30:0] ? a : b;
     wire [31:0] lo = a[30:0]>=b[30:0] ? b : a;
     wire [7:0] hi_e = effective(hi[30:23]);

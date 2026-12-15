@@ -148,9 +148,24 @@ The [comparison driver](../full/tests/residual_real.py) uses the same `Prefill=1
 
 Require identical 30,724 binary32 words for the four pre coefficients, FFN input and output and residual streams. Require identical matrix burst and beat counts. Each run must also pass the independent numerical thresholds and the 5,120-word FFN check. Compare the two uninstrumented tiled images for reductions in both cycles and Lite writes. Record Lite reads, the 30,000,000-cycle goal and the 313,641-write goal separately. More reads or a slower clock can offset the benefit of fewer CPU instructions.
 
-At BOS the six sums of squares cover 52,992 elements and the 64 query-key dots cover another 32,768. With line-aligned vectors these reductions alone request 59,264 Lite reads and zero writes. Each operand starting halfway into a line adds one read, with equal pointers counted once. These are design counts. They exclude CPU loads, stores, activation transfers and all matrix traffic. The [ordered dot command](../full/hardware.md#ordered-dot-product) preserves FP32 rounding order and accepts a new term only after retiring the previous one.
+At BOS the six sums of squares cover 52,992 elements and the 64 query-key dots cover another 32,768. With line-aligned vectors these reductions alone request 59,264 Lite reads and zero writes. Each operand starting halfway into a line adds one read, with equal pointers counted once. These are design counts. They exclude CPU loads, stores, activation transfers and all matrix traffic.
 
 Keep the per-image logs and snapshots in `full/build/layer0` private. Diagnostic images add `-profile` to the file prefix. Each of the three phase CSVs must reconcile all 15 phases and traffic categories with AXI totals. Hardware activation quantization is charged to each projection. The separate quant8 phase in tiled mode covers the local KV vector. Instrumentation changes code layout and adds MMIO fences. Use uninstrumented totals for performance claims and rerun the reduced prompt, long-window and official checkpoint gates separately.
+
+### Overlapping ordered dots
+
+The [measured RMS-scale baseline](https://github.com/Arcadia-1/deepseek-rtl/issues/22#issuecomment-7747405575) at `5d8b089` spent 6,585,514 of 23,880,790 instrumented block-0 cycles in attention. This includes rotation, scoring, softmax and value handling. Only the ordered reductions use the new schedule. The [ordered dot command](../full/hardware.md#ordered-dot-product) overlaps work RAM reads and multiplication with the preceding sum. Its feedback path preserves the sequential binary32 fold.
+
+With immediate RAM acknowledgments, count from descriptor check through final retirement. Let R be the total operand line reads and S the number of distinct starting pointers. The serialized controller cost was `1 + 11N + R` clocks. The overlapped design requires `1 + S + 1 + 7(N - 1) + 10` clocks. The terms cover the check, initial reads, first launch, launch intervals and final drain. These are **controller predictions**. The AXI bridge adds request and response cycles and the CPU still runs the surrounding code.
+
+| Aligned 512-element operation | Line reads | Serialized clocks | Overlapped clocks |
+|---|---:|---:|---:|
+| Sum of squares | 256 | 5,889 | 3,590 |
+| Two vectors | 512 | 6,145 | 3,591 |
+
+On simhost run `make -C full stack-build dot-soc-test rms-soc-test values-soc-test`. The controller tests check exact no-stall cycles and compare each read under random stalls. The [RV32 test](../full/tests/dot_soc.py) measures 72 commands on the two tiled tops with one or two streams, either word lane, and sizes from 32 to 20,480. Require one exact result, the predicted work reads, only instruction fetches beyond those reads, and zero writes or bursts. At N ≥ 1,280 the entire pin-level program must beat the old controller's no-stall floor under the supplied bus model. The halt suite delays a read beyond an overflowing product and checks both OKAY and DECERR followed by soft recovery.
+
+Use the RMS commands below with the same firmware and private stack as `5d8b089`. Compare the uninstrumented `stack` capture with its 23,891,041-cycle baseline. Require lower total cycles and identical 30,724-word state, 264,051 Lite reads, 179,030 writes, 556,430 matrix bursts and 8,838,807 beats. Compare both reduced serial/tiled pairs and report any drift. Measure the feedback and fault paths at the achieved integrated clock before claiming elapsed-time savings.
 
 ### Attention value sum
 
@@ -177,7 +192,7 @@ Compare elapsed time using each design's measured clock before drawing a speed c
 
 ### RMS scale
 
-The instrumented 075566c run spent 6,544,257 of 30,228,256 cycles in the norm phase. This includes ordered dot products and scalar inverse square roots. The [RMS scale command](../full/hardware.md#rms-scale) targets the two products per element after the factor is known. The measured parent remains the control. The candidate needs its own measurements.
+The [RMS scale command](../full/hardware.md#rms-scale) handles the two products per element after the factor is known. In the [matched run on 5d8b089](https://github.com/Arcadia-1/deepseek-rtl/issues/22#issuecomment-7747405575), the instrumented norm phase fell from 6,544,257 to 321,585 cycles. Uninstrumented private-stack BOS block 0 fell from 30,243,948 to 23,891,041 cycles, with 9,024 fewer Lite weight reads and unchanged writes. These results predate the ordered dot overlap.
 
 Block 0 at BOS scales 5,120 + 1,280 + 512 + 5,120 elements in 24 commands. This requires 3,008 logical reads of four gains each. Depending on alignment those become 3,008 to 6,016 Lite reads in place of 12,032 scalar weight loads. The vector path adds 6,016 aligned input line reads plus one per half-line offset chunk and writes 12,032 words. Count CPU cache misses separately in the complete run. The shared SRAM performs two reads and two writes per element. Matrix burst counts must remain unchanged.
 

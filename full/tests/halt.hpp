@@ -54,6 +54,8 @@ static int halt_test(){
         {0x000601b7,0x123}, // poisoned value after restart, no writeback
         {0x000201b7,0x303}, // DECERR on the last dot line
         {0x000201b7,0x123}, // dirty final high word after soft clear
+        {0x000211b7,0x123}, // overflow while a later operand read is outstanding
+        {0x000211b7,0x303}, // the outstanding read itself returns DECERR
         {0x000201b7,0},     // same program, clean restart and exact result
         {store(45),0x123},  // zero-size ordered dot
         {store(44),0x123},  // zero-size residual transform
@@ -122,7 +124,8 @@ static int halt_test(){
             test.setup,test.setup2,test.instruction,
             test.report ? store(2,3) : 0x00202023u,store(1,2),0x0000006f,0x00000013,0x00000013
         };
-        const bool dot=test.instruction==0x000201b7;
+        const bool collide=test.instruction==0x000211b7;
+        const bool dot=collide || test.instruction==0x000201b7;
         const bool bad_norm=test.instruction==0x100601b7;
         const bool late_overflow=test.instruction==0x100a01b7;
         const bool values=test.instruction==0x000601b7 || bad_norm || late_overflow;
@@ -166,7 +169,7 @@ static int halt_test(){
         const auto *program=rms?scale:stack?restart:dot?square:values?weighted:code;
         unsigned extent=rms?sizeof scale:stack?sizeof restart:dot?sizeof square:values?sizeof weighted:sizeof code;
         const unsigned slots=late_overflow?2:1;
-        unsigned lines=0,descriptors=0,gain_lines=0;
+        unsigned lines=0,descriptors=0,gain_lines=0,delay=0;
         int quiet=0;
         for(int i=0;i<20000 && quiet<256;i++){
             t.eval();
@@ -189,8 +192,14 @@ static int halt_test(){
             bool gain=rms && address>=(1ULL<<35);
             if(read && t.m_axi_arprot!=((operand || list || gain || address==0) ? 0 : 4))
                 throw std::runtime_error("instruction or data read hint");
+            if(delay && (read || t.m_axi_rvalid || !t.m_axi_rready || t.halted || t.fault_irq))
+                throw std::runtime_error("abandoned outstanding dot read");
             tick();
             if(consumed)t.m_axi_rvalid=t.m_axi_rresp=0;
+            if(delay && --delay==0){
+                t.m_axi_rresp=test.status==0x303 ? 3 : 0;
+                t.m_axi_rvalid=1;
+            }
             if(read && gain){
                 if(lines!=16 || address!=(1ULL<<35)+8*((gain_lines+1)/2))
                     throw std::runtime_error("bad split gain read");
@@ -214,11 +223,17 @@ static int halt_test(){
                 lines++;
                 t.m_axi_rdata=0x400000003f800000ULL;
                 if(!rms && lines==16 && test.status==0x303)t.m_axi_rresp=3;
-                if(late_overflow){
+                if(collide){
+                    // Square a maximal finite BF16 in the upper lane.
+                    // Withhold the next line beyond its retirement.
+                    if(lines==1)t.m_axi_rdata=0x7f7f00003f800000ULL;
+                    else if(lines==2)delay=32;
+                    else throw std::runtime_error("extra read after dot overflow");
+                }else if(late_overflow){
                     if(lines==16)t.m_axi_rdata=0x7b0000003f800000ULL;
                     if(lines==32)t.m_axi_rdata=0x7f7f00003f800000ULL;
                 }else if(!rms && lines==16 && test.status==0x123)t.m_axi_rdata|=1ULL<<32;
-                t.m_axi_rvalid=1;
+                t.m_axi_rvalid=delay==0;
             }else if(read && !dot && test.status==0x303 && address==0){
                 t.m_axi_rresp=3;t.m_axi_rvalid=1;
             }else if(read){
@@ -232,9 +247,9 @@ static int halt_test(){
         if(rms && (lines!=(missing_factor?0u:16u) ||
                    gain_lines!=(missing_factor?0u:test.status==0x301?14u:16u)))
             throw std::runtime_error("RMS traffic before halt");
-        if((dot || (values && !bad_norm)) && lines!=16*slots)
+        if((dot || (values && !bad_norm)) && lines!=(collide ? 2u : 16*slots))
             throw std::runtime_error("incomplete operand traffic");
-        if(quiet!=256 || t.m_axi_rvalid)throw std::runtime_error("halt or drain timeout");
+        if(quiet!=256 || delay || t.m_axi_rvalid)throw std::runtime_error("halt or drain timeout");
         t.fault_clear=1;tick();t.fault_clear=0;tick();
         if(t.halted || t.fault_irq || t.status || !t.cfg_ready || t.progress)
             throw std::runtime_error("soft clear failed");

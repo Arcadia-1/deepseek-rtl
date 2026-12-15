@@ -296,6 +296,9 @@ stack-real: $(STACK) $(PREFILL) build/prefill.elf build/prefill-symbols.elf audi
 	$(PYTHON) tests/residual_real.py --stack
 stack-profile: $(STACK) $(PREFILL) build/prefill-profile.elf audit
 	$(PYTHON) tests/residual_real.py --stack --profile
+.PHONY: dot-soc-test
+dot-soc-test: $(STACK) $(PREFILL)
+	$(PYTHON) tests/dot_soc.py
 .PHONY: values-soc-test values-real values-profile normalize-real normalize-profile
 values-soc-test: $(STACK) $(PREFILL)
 	$(PYTHON) tests/value_soc.py
