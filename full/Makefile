@@ -36,7 +36,8 @@ lint: | build
 	verilator --lint-only -Wall --top-module ds_store_queue rtl/ds_store_queue.sv
 	verilator --lint-only -Wall --top-module ds_axi_bridge $(MEM) rtl/ds_axi_bridge.sv rtl/ds_weight_map.sv
 	verilator --lint-only -Wall --top-module ds_icg ../rtl/ds_icg.sv
-	verilator --lint-only -Wall --top-module ds_axi_cdc rtl/ds_async_fifo.sv rtl/ds_axi_cdc.sv
+	verilator --lint-only -Wall --top-module ds_axi_cdc $(CDC_RTL)
+	verilator --lint-only -Wall -GAddrBits=1 --top-module ds_axi_cdc $(CDC_RTL)
 build/%.elf: fw/model.h fw/index.h fw/projection.h fw/prefill.h fw/main.c fw/link.ld fw/compile.sh | build
 	PYTHON=$(PYTHON) sh fw/compile.sh $*
 $(SIM): $(RTL) $(ROM) sim/ram.cpp | build
@@ -176,12 +177,27 @@ timing-dense:
 	$(MAKE) timing-250
 ablation: smoke
 	$(PYTHON) tests/ablation.py
-verify: all mmio-test tile-test dma-test dense-wide-test burst-test burst-proof cdc-test structural style ablation
+verify: all mmio-test tile-test dma-test dense-wide-test burst-test burst-proof cdc-test cdc-structural cdc-soc-test structural style ablation
 	$(MAKE) -C .. PYTHON="$(abspath $(PYTHON))" all
-.PHONY: cdc-test
+CDC_RTL = rtl/ds_cdc_storage.sv rtl/ds_async_fifo.sv rtl/ds_axi_cdc.sv
+.PHONY: cdc-test cdc-structural cdc-soc-test
 cdc-test: | build
-	iverilog -g2012 -s cdc_test -o build/cdc ../rtl/ds_icg.sv rtl/ds_async_fifo.sv rtl/ds_axi_cdc.sv tests/cdc_test.sv
-	vvp build/cdc
+	@set -e; for bits in 1 3; do \
+		iverilog -g2012 -s cdc_test -Pcdc_test.AddrBits=$$bits -o build/cdc-$$bits ../rtl/ds_icg.sv $(CDC_RTL) tests/cdc_test.sv; \
+		vvp build/cdc-$$bits; \
+		iverilog -g2012 -s cdc_reset_test -Pcdc_reset_test.AddrBits=$$bits -o build/cdc-reset-$$bits $(CDC_RTL) tests/cdc_reset_test.sv; \
+		vvp build/cdc-reset-$$bits; \
+	done
+cdc-structural: | build
+	yosys -ql build/cdc-structural.log flow/cdc.ys
+	$(PYTHON) flow/cdc_memory.py
+	sed '/^hierarchy /,$$d' flow/structural.ys >build/cdc-top.ys
+	cat flow/cdc-top.ys >>build/cdc-top.ys
+	cd .. && yosys -ql full/build/cdc-top.log full/build/cdc-top.ys
+build/cdc-soc/Vcdc_soc_test: $(RTL) $(ROM) tests/cdc_soc.sv | build
+	verilator --binary --timing -j 4 $(SIM_FLAGS) --top-module cdc_soc_test -Mdir build/cdc-soc $(RTL) tests/cdc_soc.sv
+cdc-soc-test: build/cdc-soc/Vcdc_soc_test
+	cd .. && full/$<
 # Compact and burst use the same memory images. Do not overwrite a running test.
 verify-real:
 	$(MAKE) -C .. PYTHON="$(abspath $(PYTHON))" checkpoint

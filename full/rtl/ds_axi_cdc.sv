@@ -4,8 +4,9 @@
 module ds_axi_cdc #(
     parameter integer AddrBits = 3
 ) (
+    input  logic         hard_rst_n,
     input  logic         core_clk,
-    input  logic         core_rst_n,
+    output logic         core_rst_n,
     input  logic         s_axi_arvalid,
     output logic         s_axi_arready,
     input  logic [ 39:0] s_axi_araddr,
@@ -19,7 +20,7 @@ module ds_axi_cdc #(
     output logic         s_axi_rlast,
 
     input  logic         mem_clk,
-    input  logic         mem_rst_n,
+    output logic         mem_rst_n,
     output logic         m_axi_arvalid,
     input  logic         m_axi_arready,
     output logic [ 39:0] m_axi_araddr,
@@ -34,6 +35,20 @@ module ds_axi_cdc #(
 );
     localparam integer ArWidth = 40 + 8 + 3 + 2;
     localparam integer RWidth = 256 + 2 + 1;
+
+    // Reset the entire AXI link, including the two attached endpoints.
+    // Never connect the SoC's internal fault/soft reset to hard_rst_n.
+    (* ASYNC_REG = "TRUE" *) logic [1:0] core_release, mem_release;
+    always_ff @(posedge core_clk or negedge hard_rst_n) begin
+        if (!hard_rst_n) core_release <= 0;
+        else core_release <= {core_release[0],1'b1};
+    end
+    always_ff @(posedge mem_clk or negedge hard_rst_n) begin
+        if (!hard_rst_n) mem_release <= 0;
+        else mem_release <= {mem_release[0],1'b1};
+    end
+    assign core_rst_n = core_release[1];
+    assign mem_rst_n = mem_release[1];
 
     wire [ArWidth-1:0] ar_in = {s_axi_araddr, s_axi_arlen, s_axi_arsize, s_axi_arburst};
     wire [ArWidth-1:0] ar_out;

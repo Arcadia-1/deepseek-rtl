@@ -1,6 +1,6 @@
 // Parameterized dual-clock Gray-coded asynchronous FIFO for AXI CDC boundaries.
-// Uses two-stage Gray-pointer synchronizers in each clock domain and exposes
-// zero-latency read data while rd_valid is asserted for AXI valid/ready stability.
+// Both local resets must come from the same asynchronously asserted hard
+// reset. Soft recovery drains both FIFOs with their clocks running.
 module ds_async_fifo #(
     parameter integer Width = 32,
     parameter integer AddrBits = 3
@@ -17,9 +17,9 @@ module ds_async_fifo #(
     input  logic             rd_ready,
     output logic [Width-1:0] rd_data
 );
-    localparam integer Depth = 1 << AddrBits;
-
-    logic [Width-1:0] mem[0:Depth-1];
+    // Depth is a power of two, at least two words. Adding one depth
+    // toggles the two most significant Gray bits, even at depth two.
+    localparam logic [AddrBits:0] WrapMask = {2'b11, {(AddrBits-1){1'b0}}};
 
     logic [AddrBits:0] wr_bin, wr_gray;
     logic [AddrBits:0] rd_bin, rd_gray;
@@ -36,24 +36,30 @@ module ds_async_fifo #(
     wire [AddrBits:0] rd_gray_next = rd_bin_next ^ (rd_bin_next >> 1);
 
     logic wr_full, rd_empty;
-    wire wr_full_next = wr_gray_next == {~rd_gray_s2[AddrBits:AddrBits-1], rd_gray_s2[AddrBits-2:0]};
+    wire wr_full_next = wr_gray_next == (rd_gray_s2 ^ WrapMask);
     wire rd_empty_next = rd_gray_next == wr_gray_s2;
 
     assign wr_ready = !wr_full;
     assign rd_valid = !rd_empty;
-    assign rd_data = mem[rd_bin[AddrBits-1:0]];
+    // Prefetch on empty-to-valid and when consuming a word with a successor.
+    // Keep the read pointer on the offered word until the AXI handshake.
+    wire fetch = !rd_empty_next && (rd_empty || rd_fire);
+    ds_cdc_storage #(.Width(Width), .AddrBits(AddrBits)) payload (
+        .wr_clk(wr_clk), .we(wr_fire), .wa(wr_bin[AddrBits-1:0]), .wd(wr_data),
+        .rd_clk(rd_clk), .re(fetch), .ra(rd_bin_next[AddrBits-1:0]), .rd(rd_data)
+    );
 
     always_ff @(posedge wr_clk or negedge wr_rst_n) begin
         if (!wr_rst_n) begin
             wr_bin <= 0;
             wr_gray <= 0;
-            wr_full <= 1'b0;
+            // Hold READY low until a local clock edge after reset release.
+            wr_full <= 1'b1;
             rd_gray_s1 <= 0;
             rd_gray_s2 <= 0;
         end else begin
             rd_gray_s1 <= rd_gray;
             rd_gray_s2 <= rd_gray_s1;
-            if (wr_fire) mem[wr_bin[AddrBits-1:0]] <= wr_data;
             wr_bin <= wr_bin_next;
             wr_gray <= wr_gray_next;
             wr_full <= wr_full_next;

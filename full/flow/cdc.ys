@@ -1,0 +1,16 @@
+# Standalone link. Keep the two dual-clock payload stores intact.
+read_verilog -sv rtl/ds_cdc_storage.sv rtl/ds_async_fifo.sv rtl/ds_axi_cdc.sv
+hierarchy -simcheck -top ds_axi_cdc
+proc
+flatten
+opt
+memory_dff
+memory_collect
+opt_clean
+check -assert
+scc -expect 0
+select -assert-none t:$dlatch
+select -assert-count 2 t:$mem_v2
+select -assert-none ds_axi_cdc/i:*ready ds_axi_cdc/i:*valid %u %coe* %a ds_axi_cdc/o:* %i
+stat
+write_json build/cdc-hierarchy.json

@@ -1,5 +1,5 @@
 // Dual-clock verification for ds_icg and ds_axi_cdc across skewed clock ratios.
-module cdc_test;
+module cdc_test #(parameter integer AddrBits = 3);
     // 1. ICG glitch-free gating and DFT scan bypass checks.
     logic icg_clk = 0;
     logic icg_en = 0;
@@ -19,8 +19,8 @@ module cdc_test;
     // 2. Dual-clock AXI4-Read CDC bridge under randomized backpressure.
     logic core_clk = 0;
     logic mem_clk = 0;
-    logic core_rst_n = 0;
-    logic mem_rst_n = 0;
+    logic hard_rst_n = 0;
+    wire core_rst_n, mem_rst_n;
     integer mem_half = 3; // Swept between fast-mem (3) and slow-mem (7) vs core_half=5.
 
     always #5 core_clk = ~core_clk;
@@ -50,7 +50,8 @@ module cdc_test;
     logic [  1:0] m_rresp = 0;
     logic         m_rlast = 0;
 
-    ds_axi_cdc #(.AddrBits(3)) dut (
+    ds_axi_cdc #(.AddrBits(AddrBits)) dut (
+        .hard_rst_n   (hard_rst_n),
         .core_clk     (core_clk),
         .core_rst_n   (core_rst_n),
         .s_axi_arvalid(s_arvalid),
@@ -116,6 +117,22 @@ module cdc_test;
 
     // Memory-side responder queue.
     localparam integer NumBursts = 128;
+    logic [39:0] exp_addr[0:NumBursts-1];
+    logic [ 7:0] exp_len[0:NumBursts-1];
+    integer accepted;
+    always @(posedge core_clk or negedge core_rst_n) begin
+        if (!core_rst_n) accepted <= 0;
+        else if (s_arvalid && s_arready) begin
+            if (accepted>=NumBursts) $fatal(1,"extra input request");
+            exp_addr[accepted] <= s_araddr;
+            exp_len[accepted] <= s_arlen;
+            accepted <= accepted+1;
+        end
+    end
+    function automatic [255:0] payload(input logic [39:0] address, input integer beat);
+        for (integer lane=0; lane<8; lane=lane+1)
+            payload[32*lane+:32] = address[31:0] ^ {address[39:32],lane[7:0],beat[15:0]};
+    endfunction
     logic [39:0] q_addr[0:NumBursts-1];
     logic [ 7:0] q_len[0:NumBursts-1];
     integer q_wr = 0, q_rd = 0;
@@ -135,10 +152,9 @@ module cdc_test;
         end else begin
             mem_seed <= mem_seed * 1103515245 + 12345;
             if (m_arvalid && m_arready) begin
-                if (m_arsize !== 3'd5 || m_arburst !== 2'd1) begin
-                    $display("FAIL unexpected ARSIZE/ARBURST");
-                    $fatal(1);
-                end
+                if (q_wr>=accepted || m_araddr !== exp_addr[q_wr] ||
+                    m_arlen !== exp_len[q_wr] || m_arsize !== 3'd5 || m_arburst !== 2'd1)
+                    $fatal(1,"wrong address transaction %0d",q_wr);
                 q_addr[q_wr] <= m_araddr;
                 q_len[q_wr] <= m_arlen;
                 q_wr <= q_wr + 1;
@@ -156,7 +172,7 @@ module cdc_test;
                 end
             end else if (!m_rvalid && q_rd < q_wr && mem_seed[19:18] != 2'b00) begin
                 m_rvalid <= 1;
-                m_rdata <= {8{q_addr[q_rd][31:0] + beat_idx[31:0]}};
+                m_rdata <= payload(q_addr[q_rd],beat_idx);
                 m_rresp <= (q_rd[3:0] == 4'hf && beat_idx == q_len[q_rd]) ? 2'b10 : 2'b00;
                 m_rlast <= (beat_idx == q_len[q_rd]);
             end
@@ -165,19 +181,16 @@ module cdc_test;
 
     task automatic run_ratio(input integer half_period);
         integer sent, recvd_bursts, recvd_beat, core_seed, timeout;
-        logic [39:0] exp_addr[0:NumBursts-1];
-        logic [ 7:0] exp_len[0:NumBursts-1];
         begin
+            @(negedge core_clk);
             mem_half = half_period;
-            core_rst_n = 0;
-            mem_rst_n = 0;
+            hard_rst_n = 0;
             s_arvalid = 0;
             s_rready = 0;
             repeat (6) @(posedge core_clk);
             repeat (6) @(posedge mem_clk);
-            core_rst_n = 1;
-            mem_rst_n = 1;
-            repeat (4) @(posedge core_clk);
+            #1 hard_rst_n = 1;
+            wait(core_rst_n && mem_rst_n);
 
             sent = 0;
             recvd_bursts = 0;
@@ -200,10 +213,8 @@ module cdc_test;
                     s_arvalid <= 0;
                 end
                 if (!s_arvalid && sent < NumBursts && core_seed[17:16] != 2'b00) begin
-                    exp_addr[sent] = 40'h08_0000_0000 + {12'd0, sent[15:0], 12'd0};
-                    exp_len[sent] = {4'd0, core_seed[23:20]};
-                    s_araddr <= exp_addr[sent];
-                    s_arlen <= exp_len[sent];
+                    s_araddr <= {core_seed[15:8],4'd0,sent[15:0],12'd0};
+                    s_arlen <= {4'd0, core_seed[23:20]};
                     s_arsize <= 3'd5;
                     s_arburst <= 2'd1;
                     s_arvalid <= 1;
@@ -212,7 +223,7 @@ module cdc_test;
 
                 // Check received R beats with randomized backpressure.
                 if (s_rvalid && s_rready) begin
-                    if (s_rdata !== {8{exp_addr[recvd_bursts][31:0] + recvd_beat[31:0]}}) begin
+                    if (s_rdata !== payload(exp_addr[recvd_bursts],recvd_beat)) begin
                         $display("FAIL RDATA mismatch burst=%0d beat=%0d", recvd_bursts, recvd_beat);
                         $fatal(1);
                     end
@@ -233,11 +244,19 @@ module cdc_test;
                 end
                 s_rready <= (core_seed[25:24] != 2'b00);
             end
+            @(negedge core_clk);
+            s_rready = 1;
+            repeat (12) begin
+                @(posedge core_clk);
+                if (s_rvalid || m_arvalid || m_rvalid) $fatal(1,"trailing transaction");
+            end
+            if (accepted!=NumBursts || q_wr!=NumBursts || q_rd!=NumBursts)
+                $fatal(1,"transaction count mismatch");
         end
     endtask
 
     initial begin
-        // Prime one falling edge so the ICG flop settles out of X before counting.
+        // Initialize the transparent-low latch before counting.
         icg_en = 0; icg_test_en = 0;
         #5 icg_clk = 1; #5 icg_clk = 0;
         #1 icg_edges = 0;
@@ -257,18 +276,18 @@ module cdc_test;
         #1;
         if (icg_edges !== 3) begin $display("FAIL ICG enabled edges=%0d", icg_edges); $fatal(1); end
 
-        // Disable both after negedge -> next pulse passes prior en_q=1 and latches 0;
-        // the following 2 pulses must produce 0 extra edges.
+        // A change during the low phase affects the very next rising edge.
         icg_en = 0; icg_test_en = 0;
         #5 icg_clk = 1; #5 icg_clk = 0; #1;
         repeat (2) begin #5 icg_clk = 1; #5 icg_clk = 0; end
         #1;
-        if (icg_edges !== 4) begin $display("FAIL ICG disable edges=%0d", icg_edges); $fatal(1); end
+        if (icg_edges !== 3) begin $display("FAIL ICG disable edges=%0d", icg_edges); $fatal(1); end
 
-        // Enable test_en_i (DFT bypass) after negedge -> next negedge latches 1;
-        // the following 2 pulses must resume cleanly.
+        // Test bypass can open during low, but must never truncate a pulse.
         icg_test_en = 1;
-        #5 icg_clk = 1; #5 icg_clk = 0; #1;
+        #5 icg_clk = 1; #2 icg_test_en = 0;
+        #1 if (icg_out !== 1) $fatal(1,"truncated clock pulse");
+        #2 icg_clk = 0; #1 icg_test_en = 1;
         repeat (2) begin #5 icg_clk = 1; #5 icg_clk = 0; end
         #1;
         if (icg_edges !== 6) begin $display("FAIL ICG test_en edges=%0d", icg_edges); $fatal(1); end
@@ -277,7 +296,7 @@ module cdc_test;
         run_ratio(3);
         run_ratio(7);
 
-        $display("PASS ds_icg glitch-free/DFT checks and ds_axi_cdc 256-burst dual-clock stress");
+        $display("PASS ICG and CDC 256-burst stress, AddrBits=%0d",AddrBits);
         $finish;
     end
 endmodule
