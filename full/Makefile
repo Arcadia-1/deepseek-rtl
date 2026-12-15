@@ -32,6 +32,7 @@ lint: | build
 	verilator --lint-only -Wall --top-module ds_dense $(MEM) rtl/ds_dense.sv
 	verilator --lint-only -Wall --top-module ds_stream_dma rtl/ds_stream_dma.sv
 	verilator --lint-only -Wall --top-module ds_wide_dma $(MEM) rtl/ds_wide_dma.sv
+	verilator --lint-only -Wall --top-module ds_moe_mmio ../rtl/ds_pkg.sv rtl/ds_moe_mmio.sv
 	verilator --lint-only -Wall --top-module ds_store_queue rtl/ds_store_queue.sv
 	verilator --lint-only -Wall --top-module ds_axi_bridge $(MEM) rtl/ds_axi_bridge.sv rtl/ds_weight_map.sv
 build/%.elf: fw/model.h fw/index.h fw/projection.h fw/prefill.h fw/main.c fw/link.ld fw/compile.sh | build
@@ -104,7 +105,12 @@ layer0: $(AXI) build/symbols.elf audit
 BURST = build/burst/Vds_soc_burst
 $(BURST): $(RTL) $(ROM) sim/axi.cpp sim/layer_trace.hpp tests/halt.hpp | build
 	verilator --cc --exe --build -j 4 -O3 $(SIM_FLAGS) -CFLAGS -DDS_BURST --top-module ds_soc_burst -Mdir build/burst $(RTL) "$(CURDIR)/sim/axi.cpp" >build/burst-cc.log 2>&1 || { tail -25 build/burst-cc.log; exit 1; }
-.PHONY: halt-test
+.PHONY: halt-test mmio-test moe-mmio-test
+moe-mmio-test: | build
+	iverilog -g2012 -s moe_mmio_test -o build/moe-mmio ../rtl/ds_pkg.sv rtl/ds_moe_mmio.sv tests/moe_mmio.sv
+	vvp build/moe-mmio
+mmio-test: moe-mmio-test halt-test
+	$(PYTHON) tests/mmio_soc.py
 halt-test: $(AXI) $(BURST)
 	iverilog -g2012 -s host_output_test -o build/host-output rtl/ds_host_output.sv tests/host_output.sv
 	vvp build/host-output
@@ -168,7 +174,7 @@ timing-dense:
 	$(MAKE) timing-250
 ablation: smoke
 	$(PYTHON) tests/ablation.py
-verify: all halt-test tile-test dma-test dense-wide-test burst-test burst-proof structural style ablation
+verify: all mmio-test tile-test dma-test dense-wide-test burst-test burst-proof structural style ablation
 	$(MAKE) -C .. PYTHON="$(abspath $(PYTHON))" all
 # Compact and burst use the same memory images. Do not overwrite a running test.
 verify-real:
