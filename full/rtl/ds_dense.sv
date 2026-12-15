@@ -296,7 +296,8 @@ module ds_dense #(
                     row <= row + 1'b1;
                     if (&row[4:0]) srow <= srow + {37'd0, width_k[15:5]};
                     if (row + 1'b1 >= nrows) state <= IDLE;
-                    else state <= fp8 && (&row[4:0]) ? SCALE : WEIGHT;
+                    else if (fp8 && (&row[4:0])) state <= SCALE;
+                    else state <= WEIGHT;
                 end
                 default: begin
                     state <= IDLE;
