@@ -114,7 +114,7 @@ jobs:
 
       - name: Full SoC lint, Verible style and unit tests
         run: |
-          make -C full lint style cache-test store-test bridge-test burst-test tile-test dma-test dense-test dense-wide-test fp8-block-test projection-test residual-test stack-test halt-test
+          make -C full lint style cache-test store-test bridge-test burst-test cdc-test tile-test dma-test dense-test dense-wide-test fp8-block-test projection-test residual-test stack-test halt-test
 
   formal-and-structural:
     name: Formal SAT Proofs & Structural Invariants
