@@ -178,6 +178,7 @@ class Reference:
         return bf(result)
 
     def step(self,token):
+        self.layer_states=[]
         pos=len(self.ids)
         self.ids.append(token)
         x=np.tile(self.tensor('embed.weight')[token],(4,1))
@@ -199,10 +200,11 @@ class Reference:
                     comb/=comb.sum(0,keepdims=True)+1e-6
                 y=self.attention(sub,i,pos) if op=='attn' else self.moe(sub)
                 x=bf(comb.T@x+post[:,None]*y)
+            self.layer_states.append(x.copy())
         self.prefix=''
         return self.tensor('head.weight')@self.norm('norm',bf(pre@x))
 
-def expected(directory,hardware=True):
+def expected(directory,hardware=True,states=None):
     model=Reference(directory,hardware)
     length,budget,width,*ids=np.fromfile(directory/'prompt.bin','<u4').tolist()
     assert width==32 and length==len(ids)
@@ -210,6 +212,7 @@ def expected(directory,hardware=True):
     for token in ids:out=model.step(token)
     for i in range(budget):
         logits.append(out)
+        if states is not None:states.append(model.layer_states)
         token=int(out.argmax())
         if token==1 or i+1==budget:break
         out=model.step(token)

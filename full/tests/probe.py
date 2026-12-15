@@ -95,3 +95,9 @@ assert err(out,expected)<1e-6
 print('PASS BOS -> RMSNorm -> dynamic E4M3 -> 1280x5120 wq_a',
       'rms_relative_l2=',err(before,ref),'quantized_mismatches=',np.count_nonzero(after!=q.ravel()),
       'projection_relative_l2=',err(out,expected),'FP32_equal=',np.count_nonzero(out==expected))
+
+if '--projection' in sys.argv:
+    if not axi or not os.getenv('DS_BURST'):
+        raise ValueError('projection comparison requires the burst probe')
+    from projection_real import compare
+    compare(work,rows,rb(out),physical[3]+(w&((1<<40)-1)))

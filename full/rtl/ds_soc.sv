@@ -3,13 +3,16 @@
 // lines. Weights use an unaligned 64-bit or 256-bit
 // read port, address = {safetensors shard ordinal [7:0], byte offset [39:0]}.
 module ds_soc #(
+    parameter bit Prefill = 0,
+    parameter bit StackRam = 0,
     parameter bit Line64 = 0,
+    parameter bit ProbeStores = 1,
     parameter integer CacheBits  = ds_pkg::CacheIndexBits,
     parameter integer DenseLanes = ds_pkg::DenseLanes
 ) (
     input logic clk,
     input logic rst_n,
-    output logic ram_valid,
+    output logic ram_valid, ram_instr,
     input logic ram_ready,
     output logic [34:0] ram_addr,
     output logic [31:0] ram_wdata,
@@ -29,7 +32,7 @@ module ds_soc #(
     output logic [31:0] progress,
     output logic trap
 );
-    wire cpu_valid, ack, look_read, mem_ack;
+    wire cpu_valid, cpu_instr, ack, look_read, look_write, mem_ack;
     wire [31:0] look_addr, mem_data;
     wire [31:0] cpu_addr, cpu_wdata, cpu_rdata;
     wire [3:0] cpu_strb;
@@ -48,12 +51,14 @@ module ds_soc #(
         .resetn(rst_n),
         .trap(trap),
         .mem_valid(cpu_valid),
+        .mem_instr(cpu_instr),
         .mem_ready(ack),
         .mem_addr(cpu_addr),
         .mem_wdata(cpu_wdata),
         .mem_wstrb(cpu_strb),
         .mem_rdata(cpu_rdata),
         .mem_la_read(look_read),
+        .mem_la_write(look_write),
         .mem_la_addr(look_addr),
         .irq(32'b0),
         .pcpi_wr(1'b0),
@@ -65,25 +70,64 @@ module ds_soc #(
     // Fence the failing cycle as well as all later cycles. A posted AXI
     // command is owned by the bridge and can still drain independently.
     wire reject = dfault && !dbusy;
-    wire active = rst_n && !halted && !trap && !reject;
+    wire tile_busy, tile_fault, tile_push, tile_start, tile_consume;
+    wire [15:0] tile_x;
+    wire tile_valid;
+    wire [34:0] tile_addr;
+    wire [31:0] tile_wdata;
+    wire [3:0] tile_strb;
+    wire mix_fault;
+    wire [31:0] dot_result;
+    wire active = rst_n && !halted && !trap && !reject && !tile_fault && !mix_fault;
+    wire cpu_owns = active && !tile_busy;
+    // The RAM bridge samples this hint only for the selected read. Posted
+    // writes can drain during instruction fetch. DMA reads are always data.
+    assign ram_instr = cpu_owns && cpu_instr && !(|ram_strb);
     localparam bit Wide = DenseLanes == 32;
+    localparam bit HaveTile = Prefill && Line64 && Wide;
     localparam integer ScaleBits = Wide ? 16 : 8;
     wire stores_empty, cache_valid, cache_ready;
     logic [6:0] bank;
     wire [34:0] physical = cpu_addr[31:28] == 4'h1 ? {bank, cpu_addr[27:0]} : {3'd0, cpu_addr};
+    // [0x03ffe000,0x04000000) is CPU-private when enabled. Decode after
+    // translation so the bank-zero aperture cannot bypass the private copy.
+    localparam logic [34:0] StackBase = 35'h003ffe000;
+    wire stack_select = StackRam && physical[34:13] == StackBase[34:13];
+    wire stack_hint = StackRam && look_addr[31:13] == StackBase[31:13];
+    wire stack_ack;
+    wire [31:0] stack_data;
+    if (StackRam) begin : private_stack
+        ds_stack_ram ram (
+            .clk(clk), .rst_n(rst_n),
+            .look_read(cpu_owns && look_read && stack_hint),
+            .look_index(look_addr[12:2]),
+            .valid(cpu_owns && cpu_valid && stack_select),
+            .index(physical[12:2]), .strb(cpu_strb), .wdata(cpu_wdata),
+            .ready(stack_ack), .rdata(stack_data)
+        );
+    end else begin : external_stack
+        assign stack_ack = 0;
+        assign stack_data = 0;
+    end
     // MMIO (including bank changes, DMA launch, token and stop) is a fence.
-    wire io = active && stores_empty && cpu_valid && cpu_addr[31:30] == 2'b01;
+    wire io = cpu_owns && stores_empty && cpu_valid && cpu_addr[31:30] == 2'b01;
     wire [5:0] port = cpu_addr[7:2];
     wire wr = io && (|cpu_strb);
     wire rd = io && !(|cpu_strb);
+    wire free_bus = !mbusy && !dbusy;
+    wire partial_tile = HaveTile && wr && free_bus && !(&cpu_strb) &&
+                        (port[5:3] == 3'b100 || port == 40);
     ds_cpu_cache #(
         .IndexBits(CacheBits), .Line64(Line64)
     ) cache (
         .clk(clk),
         .rst_n(rst_n),
-        .look_read(active && look_read),
+        .invalidate(tile_busy && tile_valid && ram_ready && (|tile_strb)),
+        .invalidate_index(tile_addr[CacheBits+1:2]),
+        .look_read(cpu_owns && look_read && !stack_hint),
+        .look_store(cpu_owns && Line64 && ProbeStores && look_write && !stack_hint && look_addr[31:30]==0),
         .look_index(look_addr[CacheBits+1:2]),
-        .cpu_valid(active && cpu_valid && cpu_addr[31:30] == 0),
+        .cpu_valid(cpu_owns && cpu_valid && !stack_select && cpu_addr[31:30] == 0),
         .physical_word(physical[34:2]),
         .strb(cpu_strb),
         .wdata(cpu_wdata),
@@ -94,12 +138,20 @@ module ds_soc #(
         .ram_rdata(ram_rdata)
     );
     if (Wide) begin : posted
+        wire normal_valid;
+        wire [34:0] normal_addr;
+        wire [31:0] normal_wdata;
+        wire [3:0] normal_strb;
+        assign ram_valid = tile_busy ? tile_valid : normal_valid;
+        assign ram_addr  = tile_busy ? tile_addr : normal_addr;
+        assign ram_wdata = tile_busy ? tile_wdata : normal_wdata;
+        assign ram_strb  = tile_busy ? tile_strb : normal_strb;
         ds_store_queue writes (
-            .clk(clk), .rst_n(rst_n), .active(active),
+            .clk(clk), .rst_n(rst_n), .active(cpu_owns),
             .valid(cache_valid), .ready(cache_ready), .empty(stores_empty),
             .addr(physical), .wdata(cpu_wdata), .strb(cpu_strb),
-            .ram_valid(ram_valid), .ram_ready(ram_ready), .ram_addr(ram_addr),
-            .ram_wdata(ram_wdata), .ram_strb(ram_strb)
+            .ram_valid(normal_valid), .ram_ready(ram_ready), .ram_addr(normal_addr),
+            .ram_wdata(normal_wdata), .ram_strb(normal_strb)
         );
     end else begin : blocking
         assign stores_empty = 1'b1;
@@ -111,7 +163,6 @@ module ds_soc #(
     end
     // Commit a token only after the external receiver accepted it.
     logic token_ack;
-    wire free_bus = !mbusy && !dbusy;
     assign token_valid = wr && free_bus && port == ds_pkg::TokenPort && !token_ack;
     assign token_id = cpu_wdata;
     logic [16:0] page;
@@ -132,7 +183,7 @@ module ds_soc #(
     wire [31:0] dense_result;
     logic scalar_ack;
     logic [31:0] scalar_data;
-    wire scalar = active && stores_empty && cpu_valid && cpu_addr[31] && free_bus && !scalar_ack;
+    wire scalar = cpu_owns && stores_empty && cpu_valid && cpu_addr[31] && free_bus && !scalar_ack;
     assign weight_valid = active && (mreq || dreq || scalar);
     assign weight_addr  = mbusy ? dma_addr : dbusy ? dense_addr : {page, cpu_addr[30:0]};
     ds_dense #(
@@ -140,9 +191,9 @@ module ds_soc #(
     ) dense (
         .clk(clk),
         .rst_n(rst_n),
-        .push(wr && port == ds_pkg::DensePush && free_bus),
-        .start(wr && port == ds_pkg::DenseStart && free_bus),
-        .x(cpu_wdata[15:0]),
+        .push(tile_push || (wr && port == ds_pkg::DensePush && free_bus)),
+        .start(tile_start || (wr && port == ds_pkg::DenseStart && free_bus)),
+        .x(tile_busy ? tile_x : cpu_wdata[15:0]),
         .fmt(fmt),
         .weights(base[0]),
         .scales(base[1]),
@@ -155,10 +206,60 @@ module ds_soc #(
         .ready(weight_ready),
         .data(weight_data),
         .valid(dvalid),
-        .consume(rd && port == ds_pkg::DenseResult),
+        .consume(tile_consume || (rd && port == ds_pkg::DenseResult)),
         .result(dense_result),
         .fault(dfault)
     );
+
+    if (HaveTile) begin : prefill
+        wire proj_busy, proj_valid, mix_busy, mix_valid;
+        wire [34:0] proj_addr, mix_addr;
+        wire [31:0] proj_wdata, mix_wdata;
+        wire [3:0] proj_strb, mix_strb;
+        // Doorbells are CPU writes and cannot retire during either DMA.
+        // Both writers use the same per-response cache invalidation path.
+        assign tile_busy = proj_busy || mix_busy;
+        assign tile_valid = mix_busy ? mix_valid : proj_valid;
+        assign tile_addr = mix_busy ? mix_addr : proj_addr;
+        assign tile_wdata = mix_busy ? mix_wdata : proj_wdata;
+        assign tile_strb = mix_busy ? mix_strb : proj_strb;
+        ds_residual_dma residual (
+            .clk(clk), .rst_n(rst_n), .active(active),
+            .write_reg(wr && free_bus && port>=41 && port<=45),
+            .full_word(&cpu_strb), .reg_id(port[2:0]), .arg(cpu_wdata),
+            .busy(mix_busy), .fault(mix_fault), .dot_result(dot_result),
+            .ram_valid(mix_valid),
+            .ram_addr(mix_addr), .ram_wdata(mix_wdata), .ram_strb(mix_strb),
+            .ram_ready(ram_ready), .ram_rdata(ram_rdata)
+        );
+        ds_projection_dma controller (
+            .clk(clk), .rst_n(rst_n), .active(active),
+            .configure(wr && free_bus && !partial_tile && port[5:3] == 3'b100),
+            .launch(wr && free_bus && !partial_tile && port == 40),
+            .slot(port[2:0]), .arg(cpu_wdata), .width_k(dense_width),
+            .nrows(dense_rows), .fmt(fmt), .weights(base[0]), .scales(base[1]),
+            .busy(proj_busy), .fault(tile_fault),
+            .ram_valid(proj_valid), .ram_addr(proj_addr), .ram_wdata(proj_wdata),
+            .ram_strb(proj_strb), .ram_ready(ram_ready), .ram_rdata(ram_rdata),
+            .push(tile_push), .start(tile_start), .consume(tile_consume), .x(tile_x),
+            .master_busy(dbusy), .master_valid(dvalid), .master_fault(dfault),
+            .master_request(dreq), .master_result(dense_result),
+            .ready(weight_ready), .data(weight_data)
+        );
+    end else begin : no_prefill
+        assign mix_fault = 0;
+        assign dot_result = 0;
+        assign tile_busy = 0;
+        assign tile_fault = 0;
+        assign tile_push = 0;
+        assign tile_start = 0;
+        assign tile_consume = 0;
+        assign tile_x = 0;
+        assign tile_valid = 0;
+        assign tile_addr = 0;
+        assign tile_wdata = 0;
+        assign tile_strb = 0;
+    end
 
     wire msend, mready, expert_valid, output_valid, cmd_ready;
     wire [DenseLanes*8-1:0] mword;
@@ -271,8 +372,12 @@ module ds_soc #(
             default: io_ready = free_bus;
         endcase
     end
-    assign ack = active && ((io && io_ready) || scalar_ack || mem_ack);
-    assign cpu_rdata=cpu_addr[31] ? scalar_data : !io ? mem_data :
+    assign ack = cpu_owns && ((io && io_ready) || scalar_ack || (stack_select ? stack_ack : mem_ack));
+    assign cpu_rdata=cpu_addr[31] ? scalar_data : stack_select ? stack_data : !io ? mem_data :
+        port==46 ? (HaveTile ? 32'd20480 : 32'd0) :
+        port==45 ? dot_result :
+        port==41 ? (HaveTile ? 32'd20 : 32'd0) :
+        port==40 ? (HaveTile ? 32'd4 : 32'd0) :
         port==ds_pkg::TokenPort ? 32'd0 :
         port==31 ? {31'd0,Wide} :
         port==ds_pkg::DenseResult ? dense_result : port==ds_pkg::ExpertId ? {alpha,7'b0,eid} :
@@ -306,6 +411,12 @@ module ds_soc #(
         end else if (halted) begin
             // Preserve the original completion reason until soft or hard reset.
             halted <= 1;
+        end else if (mix_fault) begin
+            halted <= 1;
+            status <= 32'h123;
+        end else if (tile_fault || partial_tile) begin
+            halted <= 1;
+            status <= 32'h121;
         end else if (reject) begin
             // A rejected shape issues no memory access and no row response.
             // Terminate even if the driver is waiting for that first row.

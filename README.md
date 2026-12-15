@@ -9,15 +9,16 @@ Build a synthesizable SystemVerilog compute subsystem that can run complete, sin
 ## What runs on the chip
 
 - The [burst top](full/rtl/ds_soc_burst.sv) fetches matrix data over a 256-bit AXI4 read port. A separate 64-bit AXI4-Lite port handles CPU traffic, activation memory, KV records, dense scales, short scale tails and scalar reads. The burst core posts up to eight RAM stores. Both AXI tops fill both words of each 8-byte CPU cache line. The [compact top](full/rtl/ds_soc_axi.sv) shares a single AXI4-Lite port.
-- The [firmware](full/fw/main.c) schedules 40 decoder layers, embeddings, residual mixing, Engram, normalization, attention and sparse retrieval. The [KV cache](full/fw/index.h) stores FP4 values and scale bytes. Attention reductions and several other operations still use RV32IMC software floating point.
+- The [firmware](full/fw/main.c) schedules 40 decoder layers, embeddings, residual mixing, Engram, normalization, attention and sparse retrieval. The [KV cache](full/fw/index.h) stores FP4 values and scale bytes. Softmax, the weighted value sum and several other operations still use RV32IMC software floating point.
 - [Dense projection](full/rtl/ds_dense.sv) supports FP32, BF16 and FP8 weights. The [expert engine](rtl/ds_chip.sv) selects six of 384 routed experts and includes a shared expert. The [burst DMA](full/rtl/ds_wide_dma.sv) prefetches scales for 32 rows at a time. The burst datapath accepts 64 routed FP4 or 32 shared FP8 weights per cycle at full width. The compact reference processes eight.
+- The experimental [prefill scheduler](full/fw/prefill.h) shares five FP8 attention projections across up to four known prompt positions. The [DMA](full/rtl/ds_projection_dma.sv) uses a [streaming activation quantizer](full/rtl/ds_fp8_block.sv) while loading each vector. KV visibility follows the current query position. Generated tokens still depend on the previous logits. A [residual DMA](full/rtl/ds_residual_dma.sv) on this configuration collapses and expands the four residual streams using separate FP32 multiply and add rounding. The same pipeline also computes ordered dot products for sums of squares, attention scores and sparse retrieval.
 - Generation scores 129,280 vocabulary entries and feeds back the highest-scoring token until EOS or the requested length. Vision and DSpark are outside this RTL implementation.
 
 The 667-bit burst interface connects to on-chip interconnect and memory controllers. A complete chip still needs physical memories, a memory controller and PHY, clock and reset integration, IO, physical implementation and signoff.
 
 ## Evidence and limits
 
-The [shared-host report for 1f2b421](https://github.com/Arcadia-1/deepseek-rtl/issues/22#issuecomment-7715245115) records 303,904,560 clocks for full-width BOS block 0 with selected official weights, down from 311,407,952 at e9ef265. Residual relative L2 error was 0.046892%. The separate burst MoE test matched 5,120 BF16 outputs in 40,523,003 clocks. Generic gate replay passed after the compatibility fix at 275e83f. A reduced-width fixture exercised all 40 layers. Full generation with approximately 510 GB of weights remains untested.
+The [shared-host report](https://github.com/Arcadia-1/deepseek-rtl/issues/22#issuecomment-7717513243) covers 8bd8193 and the power-on reset and synthesis fixes in ddda51c. On ddda51c the full-width burst MoE probe completed in 7,071,137 cycles with 81.656% useful weight utilization. Full-width BOS block 0 took 255,128,382 cycles and 2,848,362 Lite writes with 0.046892% residual relative L2 error. The diagnostic run attributed 37.75% of its cycles to residual expansion. This branch still needs its own measurements. Full generation with approximately 510 GB of weights remains untested.
 
 The current changes affect halt handling, SRAM organization, activation rounding, gate ranking, AXI reads, expert DMA, dense lanes and KV storage. **Regression and timing results for this revision are pending.** The checked-in [reports](full/reports/README.md), [prebuilt files](full/prebuilt/) and standalone MoE results are historical. Build from source for the current design. Track [full-model validation](https://github.com/Arcadia-1/deepseek-rtl/issues/12) and [ASIC integration](https://github.com/Arcadia-1/deepseek-rtl/issues/13) separately.
 
@@ -36,7 +37,12 @@ make -C full ics55-logic
 
 - `verify` runs lint, structural and formal checks, native tests, both halt regressions, burst and DMA tests, reduced-width inference and standalone MoE regressions including generic gate-level replay.
 - `verify-real` downloads metadata and selected checkpoint ranges and runs the compact and burst comparisons. Both compare all 5,120 MoE outputs with the fresh standalone replay and the historical reference. The burst test reports useful bandwidth and cycle targets separately. The [burst schedule](full/hardware.md#arithmetic-and-schedule) has a theoretical compute floor of 4,915,200 clocks per native MoE layer. This excludes data delivery, scale fills and control overhead.
-- [Bandwidth and batching](docs/throughput.md) covers single-stream decode, prompt processing, and proposed channel scaling. The [token tile](rtl/ds_token_tile.sv) shares weights across activation rows. The integrated SoC still processes one token at a time.
+- `make -C full prefill-structural prefill-test prefill-synth` checks the optional four-position design against the serial schedule on reduced 40-layer fixtures and produces a separate generic netlist.
+- `make -C full projection-real` compares 5,120 BF16 results from four full-width Q-A projections using the pinned BOS embedding, three cyclic variants and official layer 0 weights. It checks traffic and cycle counts within the projection only.
+- `make -C full residual-test residual-real residual-profile` checks the new arithmetic and compares CPU and DMA residual transforms on the same hardware using official BOS block 0 ranges. The two firmware images use the serial schedule to isolate this change.
+- `make -C full integrated-real integrated-profile` compares serial residual DMA, tiled firmware with CPU dots and tiled firmware with hardware dots. Use [the full-width BOS protocol](docs/throughput.md#ordered-reductions-in-the-integrated-schedule) to separate projection and reduction costs.
+- `make -C full stack-build stack-real stack-profile` compares the [optional 8 KiB private CPU stack](full/hardware.md#private-cpu-stack) with the external stack on identical tiled firmware. The [worker procedure](docs/throughput.md#private-stack-experiment) includes reset, alias, traffic and physical checks. The option defaults off pending measurements.
+- On a large worker, `make -C full prefill-window` compares a 130-position prompt at reduced width with the production 128-position ring and reduced sparse capacity. See [traffic estimates and test limits](docs/throughput.md).
 - [The ICsprout55 flow](full/flow/README.md) defines timing corners, SRAM requirements and the OpenROAD handoff. Benchmark results require the exact commit and raw logs.
 
 ## Full-checkpoint deployment
@@ -56,6 +62,10 @@ Run the executable from the repository root to resolve ROM paths. For a direct c
 ```sh
 DS_PROFILE=1 build/venv/bin/python deploy/run.py burst --root /data/ds1214 --prompt 'Explain sparse attention.' --new 2
 ```
+
+Use `burst --prefill` or `image --prefill` to select the four-position firmware. An exported prefill image requires `ds_soc_burst` with `Prefill=1` and `Line64=1`. This configuration still needs functional, area, timing and full-checkpoint evidence.
+
+For [layer-by-layer comparison](full/README.md#aligned-layer-and-logit-traces), capture the four residual streams at all 40 decoder boundaries and the full logit row for each prediction. The comparison stops after the first differing greedy token. Keep traces on the shared workers.
 
 [Hardware and boot protocol](full/hardware.md) · [Deployment and official GPU reference](full/README.md) · [Model sources](docs/model-research.md) · [MoE design](docs/design.md)
 

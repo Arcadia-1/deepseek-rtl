@@ -1,6 +1,9 @@
 // Dual-port integration. Matrix payloads use independent AXI4 INCR bursts.
 // CPU, scalar weights and scale reads retain their own AXI4-Lite interface.
 module ds_soc_burst #(
+    parameter bit Prefill = 0,
+    parameter bit StackRam = 0,
+    parameter bit ProbeStores = 1,
     parameter bit Line64 = 1,
     parameter integer Outstanding = 16,
     parameter integer CacheBits  = ds_pkg::CacheIndexBits
@@ -50,7 +53,7 @@ module ds_soc_burst #(
     input logic w_axi_rlast, w_axi_rvalid,
     output logic w_axi_rready
 );
-    wire ram_valid, ram_ready, weight_valid, weight_ready;
+    wire ram_valid, ram_instr, ram_ready, weight_valid, weight_ready;
     wire [34:0] ram_addr;
     wire [31:0] ram_wdata;
     wire [63:0] ram_rdata;
@@ -128,7 +131,7 @@ module ds_soc_burst #(
     localparam integer ReadBits = Line64 ? 64 : 32;
     wire [ReadBits-1:0] fill_data = ReadBits'(ram_rdata >> (!Line64 && ram_addr[2] ? 32 : 0));
     ds_soc #(
-        .Line64(Line64),
+        .Prefill(Prefill), .StackRam(StackRam), .Line64(Line64), .ProbeStores(ProbeStores),
         .CacheBits (CacheBits),
         .DenseLanes(32)
     ) core (
@@ -140,6 +143,7 @@ module ds_soc_burst #(
         .ram_valid(ram_valid),
         .ram_ready(ram_ready),
         .ram_addr(ram_addr),
+        .ram_instr(ram_instr),
         .ram_wdata(ram_wdata),
         .ram_strb(ram_strb),
         .ram_rdata(fill_data),
@@ -169,6 +173,7 @@ module ds_soc_burst #(
         .ram_valid(ram_valid && issue),
         .ram_ready(ram_ready),
         .ram_addr(ram_addr),
+        .ram_instr(ram_instr),
         .ram_wdata(ram_wdata),
         .ram_strb(ram_strb),
         .ram_rdata(ram_rdata),

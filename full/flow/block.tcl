@@ -1,5 +1,5 @@
 read_liberty $::env(CORNER).lib
-if {$::env(DS_MODE) eq "blocks" && $::env(TOP) in {ds_dense ds_axi_stream}} {
+if {$::env(DS_MODE) eq "blocks" && $::env(TOP) in {ds_dense ds_axi_stream ds_stack_ram}} {
     read_liberty $::env(TOP)-mem-$::env(CORNER).lib
 }
 read_verilog $::env(TOP).v

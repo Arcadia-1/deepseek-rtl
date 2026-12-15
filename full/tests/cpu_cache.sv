@@ -1,13 +1,15 @@
 // Verify a real synchronous lookup, aliases including high bank bits, stalled
 // write-through stores, partial-store invalidation, and reset after a hot line.
 module cpu_cache_test;
-    reg clk=0,rst_n=0,look_read=0,cpu_valid=0,ram_ready=0;
+    reg clk=0,rst_n=0,look_read=0,look_store=0,cpu_valid=0,ram_ready=0;
     reg [11:0] look_index=0;
     reg [34:2] physical_word=0;
     reg [3:0] strb=0;
     reg [31:0] wdata=0,ram_rdata=0;
     wire cpu_ready,ram_valid;
     wire [31:0] cpu_data;
+    logic invalidate=0;
+    logic [11:0] invalidate_index=0;
     ds_cpu_cache dut(.*);
     always #5 clk=~clk;
     task tick;

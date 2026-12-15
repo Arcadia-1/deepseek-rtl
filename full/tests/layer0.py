@@ -17,7 +17,7 @@ import numpy as np
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'deploy'))
-from image import header,segments
+from image import elf_symbols,header,rotary,segments
 from physical import layout,program
 from run import URL
 from reference import bf,q8,sig,rms
@@ -29,10 +29,25 @@ root=ROOT/'build/layer0'
 audit=ROOT/'build/audit'
 profile=os.getenv('DS_PROFILE')=='1'
 im_control=os.getenv('DS_IM_CONTROL')=='1'
-word_control=os.getenv('DS_WORD_CONTROL')=='1'
-if (im_control or word_control) and (profile or not os.getenv('DS_BURST')):
+cache_mode=os.getenv('DS_CACHE_MODE','')
+if cache_mode not in ('','word','discard','merge'):
+    raise ValueError('unknown cache control')
+if (im_control or cache_mode) and (profile or not os.getenv('DS_BURST')):
     raise ValueError('CPU controls require uninstrumented burst hardware')
 executable=ROOT/'build'/('profile.elf' if profile else 'im-control.elf' if im_control else 'release.elf')
+mix_mode=os.getenv('DS_MIX_MODE','')
+tiled=mix_mode in ('control','dot','stack')
+if mix_mode:
+    if mix_mode not in ('cpu','dma','serial','control','dot','stack') or not os.getenv('DS_BURST') or im_control or cache_mode:
+        raise ValueError('residual controls require the same burst hardware and ISA')
+    if mix_mode in ('dma','serial'):
+        executable=ROOT/'build'/('residual-profile.elf' if profile else 'residual.elf')
+    if tiled:
+        stem='prefill-control' if mix_mode=='control' else 'prefill'
+        executable=ROOT/'build'/(stem+('-profile.elf' if profile else '.elf'))
+diagnostic=profile or im_control or mix_mode in ('dma','serial') or tiled
+snapshot_tag=mix_mode or cache_mode
+if mix_mode and profile:snapshot_tag+='-profile'
 hashes=json.loads((ROOT/'tests/layer0-ranges.json').read_text())
 regions={tuple(map(int,key.split('-'))):root/key for key in hashes}
 _,base,_,name,_=list(layout())[2]
@@ -59,9 +74,16 @@ def prepare():
     ram={'tensors.bin':0x4000000,'map.bin':0x5100000,'hash.bin':0x5200000,
          'prompt.bin':0x5800000,'rope.bin':0x20000000}
     assert struct.unpack_from('<I',(audit/'prompt.bin').read_bytes(),12)[0]==0
-    lines=[f'R {addr} ../audit/{file}' for file,addr in ram.items()]
+    lines=[]
+    if tiled or mix_mode=='serial':
+        # A tile would also fetch later prompt embeddings. The pinned
+        # fixture provides only row zero. Match the complete boot input.
+        for file,data in [('prompt.bin',struct.pack('<4I',1,2,5120,0)),('rope.bin',rotary(64,3))]:
+            (root/file).write_bytes(data)
+            lines.append(f'R {ram.pop(file)} {file}')
+    lines.extend(f'R {addr} ../audit/{file}' for file,addr in ram.items())
     for file,addr,data in segments(executable):
-        if profile or im_control:
+        if diagnostic:
             (root/file).write_bytes(data)
             lines.append(f'R {addr} {file}')
         else:
@@ -82,23 +104,19 @@ def prepare():
 def symbols():
     # Require identical load segments before using a separate, unstripped
     # symbol table. The diagnostic ELF carries its own symbols.
-    elf=executable if profile or im_control else ROOT/'build/symbols.elf'
-    if not (profile or im_control) and list(segments(elf))!=list(segments(executable)):
-        raise ValueError('symbol ELF differs from release')
-    d=elf.read_bytes()
-    offset=struct.unpack_from('<I',d,32)[0]
-    def section(i):return struct.unpack_from('<10I',d,offset+40*i)
-    found={}
-    for i in range(struct.unpack_from('<H',d,48)[0]):
-        s=section(i)
-        if s[1]!=2:continue
-        strings=section(s[6])[4]
-        for j in range(s[4],s[4]+s[5],s[9]):
-            name,addr,size=struct.unpack_from('<III',d,j)
-            start=strings+name
-            key=d[start:d.index(b'\0',start)].decode()
-            if key in ('residual','pre','x','y'):found[key]=(addr,size)
-    return found
+    elf=executable if diagnostic else ROOT/'build/symbols.elf'
+    if tiled and not profile:
+        elf=executable.with_name(executable.stem+'-symbols.elf')
+    if elf!=executable and list(segments(elf))!=list(segments(executable)):
+        raise ValueError('symbol ELF differs from execution image')
+    if tiled:
+        # Offsets in words are asserted against TokenContext in fw/main.c.
+        base,size=elf_symbols(elf,('context',))['context']
+        offsets={'residual':(0,20480),'x':(20480,5120),'y':(25600,5120),'pre':(106240,4)}
+        if size<4*4*(106240+4) or base<0x10000 or base+size>0x3e00000:
+            raise ValueError('invalid tiled context array')
+        return {key:(base+4*offset,4*words) for key,(offset,words) in offsets.items()}
+    return elf_symbols(elf, ('residual','pre','x','y'))
 
 def tensor(key):
     spec=t['layers.0.'+key]
@@ -214,7 +232,17 @@ def compare(table):
     fixed,chosen=moe(actual_x,True)
     assert sorted(ids)==sorted(chosen)
     np.testing.assert_array_equal(fixed,actual_y)
-    kind='instrumented' if profile else 'release'
+    if snapshot_tag:
+        # Use this ELF's own symbol addresses. Linker layouts can differ.
+        with (root/f'{snapshot_tag}-state.u32').open('wb') as f:
+            for key in ('pre','x','y','residual'):
+                addr,size=table[key]
+                with (root/'state.bin').open('rb') as ram:
+                    ram.seek(addr)
+                    data=ram.read(size)
+                if len(data)!=size:raise ValueError(f'truncated {key}')
+                f.write(data)
+    kind='instrumented' if profile else 'uninstrumented'
     print(f'PASS full-width BOS block 0, {kind} ELF, 5120/5120 FFN values match the fixed specification at observed input')
 
 def check_profile(log):
@@ -226,9 +254,15 @@ def check_profile(log):
         raise ValueError('missing or duplicate block-0 phase markers')
     totals={}
     for line in log.splitlines():
-        if line.startswith(('AXI cycles=', 'Burst latency=')):
+        if line.startswith(('AXI cycles=', 'Burst latency=', 'LITE ')):
             totals.update((k,int(v)) for k,v in re.findall(r'(\w+)=(\d+)',line))
-    for field in ('cycles','reads','writes','bursts','beats','bus_window'):
+    kinds=('fetch','stack','work','kv','weight','other')
+    fields=[f'{op}_{kind}' for op in ('rd','wr') for kind in kinds]
+    for row in rows:
+        for op,total in [('rd','reads'),('wr','writes')]:
+            if sum(int(row[f'{op}_{k}']) for k in kinds)!=int(row[total]):
+                raise ValueError(f"unclassified {total} in {row['phase']}")
+    for field in ('cycles','reads','writes','bursts','beats','bus_window',*fields):
         value=sum(int(row[field]) for row in rows)
         actual=totals.get(field)
         if not os.getenv('DS_BURST') and field in ('bursts','beats','bus_window'):
@@ -240,12 +274,15 @@ def check_profile(log):
 
 if __name__=='__main__':
     if profile:
-        subprocess.run(['make','PYTHON='+sys.executable,'build/profile.elf'],cwd=ROOT,check=True)
+        subprocess.run(['make','PYTHON='+sys.executable,str(executable.relative_to(ROOT))],cwd=ROOT,check=True)
         (root/'phases.csv').unlink(missing_ok=True)
     prepare()
     table=symbols()
     (root/'state.bin').unlink(missing_ok=True)
-    binary='build/burst-word/Vds_soc_burst' if word_control else 'build/burst/Vds_soc_burst'
+    directory={'word':'burst-word','discard':'burst-discard'}.get(cache_mode,'burst')
+    binary=f'build/{directory}/Vds_soc_burst'
+    if mix_mode:binary='build/prefill/Vds_soc_burst'
+    if mix_mode=='stack':binary='build/stack/Vds_soc_burst'
     print('Simulator',binary if os.getenv('DS_BURST') else 'compact','firmware',executable.name,flush=True)
     result=subprocess.run([ROOT/(binary if os.getenv('DS_BURST') else 'build/axi/Vds_soc_axi'),root,'--capture-layer0'],cwd=ROOT.parent,
                           stderr=subprocess.PIPE if profile else None,text=True,
