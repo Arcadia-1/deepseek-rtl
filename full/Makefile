@@ -190,12 +190,15 @@ fp8-block-test: build/fp8-block/Vds_fp8_block
 projection-test: | build
 	iverilog -g2012 -DDS_CHECK_SRAM -s projection_test -o build/projection $(MEM) rtl/ds_dense.sv rtl/ds_fp8_block.sv rtl/ds_projection_dma.sv tests/projection_dma.sv
 	vvp build/projection
-prefill-test: fp8-block-test projection-test $(PREFILL) build/small.elf build/small-prefill.elf build/prefill.elf
+.PHONY: prefill-build prefill-window-build
+prefill-build: fp8-block-test projection-test $(PREFILL) build/small.elf build/small-prefill.elf build/prefill.elf
 	cd .. && full/$(PREFILL) --halt-test
+prefill-test: prefill-build
 	$(PYTHON) tests/prefill.py
 .PHONY: projection-real prefill-window
-prefill-window: $(PREFILL) build/window.elf build/window-prefill.elf
-	$(PYTHON) tests/prefill.py --long-window
+prefill-window-build: $(PREFILL) build/window.elf build/window-prefill.elf
+prefill-window: prefill-window-build
+	$(PYTHON) tests/prefill.py --case window
 projection-real: $(PREFILL) $(BURST) build/probe.elf build/projection-serial.elf build/projection-tiled.elf audit
 	DS_BURST=1 $(PYTHON) tests/probe.py --axi --projection
 prefill-structural: | build

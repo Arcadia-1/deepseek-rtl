@@ -92,10 +92,12 @@ module ds_projection_dma (
     // is ordinary low RAM. It excludes the bank aperture and the model map.
     wire [32:0] end_src = {1'b0,src[load_id]} + {15'd0,width_k,2'b0};
     wire [32:0] end_dst = {1'b0,dst[load_id]} + {13'd0,nrows,2'b0};
-    wire [3:0] collisions;
-    for (genvar t=0; t<4; t=t+1) begin : check_overlap
+    // Compare each active destination only with its predecessors. Slot
+    // three is checked against slots zero through two, never against itself.
+    wire [2:0] collisions;
+    for (genvar t=0; t<3; t=t+1) begin : check_overlap
         wire [32:0] other_end = {1'b0,dst[t]} + {13'd0,nrows,2'b0};
-        assign collisions[t] = t < load_id && {1'b0,dst[t]} < end_dst &&
+        assign collisions[t] = 2'(t) < load_id && {1'b0,dst[t]} < end_dst &&
                                {1'b0,dst[load_id]} < other_end;
     end
     wire malformed = fmt != 2 || nrows == 0 || width_k == 0 || width_k > 8192 ||
