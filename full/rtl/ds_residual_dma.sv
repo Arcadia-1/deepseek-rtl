@@ -29,7 +29,7 @@ module ds_residual_dma (
         DotCheck, DotA, DotB, DotIssue, DotWait,
         ValueCheck, Descriptor, SourceCheck, ValueRead, Upper, ValueDrain,
         NormRead, NormStart, NormWait, LoadSum, WriteSum,
-        ScaleCheck, GainFetch, GainIssue, GainDrain
+        ScaleCheck, GainFetch, GainIssue, GainDrain, DotDiscard
     } state_t;
     state_t state;
     logic [31:0] coeff[0:19];
@@ -55,7 +55,9 @@ module ds_residual_dma (
     // outside the requested span, including a one-word prefix or suffix.
     logic same_vector, b_ready;
     logic [31:0] dot_a, dot_b, upper_a, upper_b;
-    wire dot_issue = state==DotIssue;
+    wire ordered_ready, last_valid;
+    wire ordered = state==DotA || state==DotB || state==DotIssue || state==DotWait;
+    wire dot_issue = state==DotIssue && ordered_ready;
     wire bad_dot = |dot_a[15:0] || |dot_b[15:0] || (&dot_a[30:23]) || (&dot_b[30:23]);
     wire last_lane = !expand || lane==3;
     wire [31:0] result;
@@ -115,18 +117,20 @@ module ds_residual_dma (
     // input term. Collapse starts from +0. Expand starts from post * y.
     ds_mix_mac mac (
         .clk(clk), .rst_n(rst_n),
-        .issue(active && (state==Issue || (dot_issue && !bad_dot) || value_issue)),
+        .issue(active && (state==Issue || (dot_issue && !bad_dot && !arithmetic_fault) || value_issue)),
+        .ordered(ordered), .ordered_ready(ordered_ready), .last_valid(last_valid),
         .multiply_only((state==Issue && term==0) || (value_issue && scale)),
-        .coefficient(gain_pass ? sum_rdata : dot_issue ? dot_a : coeff[coefficient]),
-        .sample(dot_issue ? dot_b[31:16] : sample),
+        .coefficient(gain_pass ? sum_rdata : ordered ? dot_a : coeff[coefficient]),
+        .sample(ordered ? dot_b[31:16] : sample),
         .accumulator(value_issue ? (slot_index==0 ? 32'd0 : sum_rdata) :
-                     dot_issue ? dot_result : (term==1 && !expand ? 32'd0 : sums[lane])),
+                     (term==1 && !expand ? 32'd0 : sums[lane])),
         .valid(valid), .result(result), .fault(arithmetic_fault)
     );
     assign busy = state!=Idle;
     assign fault = state==Failed;
     assign ram_valid = active && (state==Fetch || state==Store || state==DotA || state==DotB ||
-                                  state==Descriptor || state==ValueRead || state==WriteSum);
+                                  state==DotDiscard || state==Descriptor ||
+                                  state==ValueRead || state==WriteSum);
     assign ram_addr = {3'd0,state==Descriptor ? descriptor_addr : cursor};
     assign ram_strb = (state==Store || state==WriteSum) ? 4'hf : 4'h0;
     assign ram_wdata = state==WriteSum ? sum_rdata : sums[lane];
@@ -337,14 +341,12 @@ module ds_residual_dma (
                     upper_b <= ram_rdata[63:32];
                     state <= DotIssue;
                 end
-                DotIssue: state <= bad_dot ? Failed : DotWait;
-                // Retire the rounded sum before issuing the next multiply.
-                // A low word leaves the high word available for the next term.
-                DotWait: if (valid) begin
-                    if (arithmetic_fault) state <= Failed;
-                    else begin
-                        dot_result <= result;
-                        if (remaining==1) state <= Idle;
+                // After issue the two operand registers can collect the next
+                // pair while the MAC finishes the preceding product and sum.
+                DotIssue: begin
+                    if (bad_dot) state <= Failed;
+                    else if (ordered_ready) begin
+                        if (remaining==1) state <= DotWait;
                         else begin
                             remaining <= remaining-1'b1;
                             streams <= streams+4;
@@ -358,10 +360,15 @@ module ds_residual_dma (
                             end else if (vector_ptr[2]) begin
                                 cursor <= vector_ptr+4;
                                 state <= DotB;
-                            end else state <= DotIssue;
+                            end
                         end
                     end
                 end
+                DotWait: if (last_valid && !arithmetic_fault) begin
+                    dot_result <= result;
+                    state <= Idle;
+                end
+                DotDiscard: if (ram_ready) state <= Failed;
                 Check: begin
                     if (malformed) state <= Failed;
                     else begin
@@ -424,6 +431,11 @@ module ds_residual_dma (
                 default: state <= Failed;
             endcase
             if (retire_value && result_fault) state <= Failed;
+            // Overflow can arrive during the following operand read.
+            // Keep an outstanding offer stable, then discard its data.
+            // The bridge retains priority for a response error.
+            if (ordered && arithmetic_fault)
+                state <= ((state==DotA || state==DotB) && !ram_ready) ? DotDiscard : Failed;
         end
     end
 endmodule
