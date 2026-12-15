@@ -34,7 +34,7 @@ class LayerTrace {
     }
 public:
     bool enabled=false;
-    void open(const std::string &dir,const char *layout,unsigned vocab){
+    void open(const std::string &dir,const char *layout,unsigned vocab,bool resume=false){
         std::istringstream args(layout);
         std::string extra;
         std::memcpy(&prompt,at(0x05800000),4);
@@ -46,9 +46,17 @@ public:
             throw std::runtime_error("invalid residual trace layout");
         written.resize(4*width);
         file.exceptions(std::ios::badbit|std::ios::failbit);
-        file.open(dir+"/residuals.f32",std::ios::binary);
+        file.open(dir+"/residuals.f32",std::ios::binary|(resume?std::ios::app:std::ios::trunc));
         enabled=true;
     }
+#ifdef DS_SLICED
+    template<class State> void checkpoint(State &io){
+        file.flush();
+        io(layer,steps);
+        if(layer>=40 || steps>2)throw std::runtime_error("invalid saved trace position");
+        io.bytes(written.data(),written.size());
+    }
+#endif
     void store(uint64_t address,unsigned mask){
         // AXI-Lite writes can update either half of an aligned beat. Count
         // every byte separately so stale pages cannot satisfy a new layer.

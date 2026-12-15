@@ -42,7 +42,7 @@ The [projection test](../full/tests/projection_dma.sv) sums the fixture in exact
 
 ### Running prefill cases under a worker time limit
 
-Use this split procedure on simhost when the combined `prefill-test` or `prefill-window` would exceed one allocation. Start from `full/` in a clean checkout with the usual worker dependencies. Run each capture as a separate job against the same unchanged build. A timeout leaves progress in the case's `axi.log`. Rerun only that capture with a larger time budget. No checkpoint resume within a single sequence is implemented.
+Use this split procedure on simhost when the combined `prefill-test` or `prefill-window` would exceed one allocation. Start from `full/` in a clean checkout with the usual worker dependencies. Run each capture as a separate job against the same unchanged build. A timeout leaves progress in the case's `axi.log`. Rerun only that capture with a larger time budget. If a single schedule already exceeds one allocation, use the resumable procedure below from the start.
 
 ```sh
 make prefill-build
@@ -60,6 +60,39 @@ make prefill-window-build
 ```
 
 A completed capture is one schedule only. The first collection requires both schedules for the two- and seven-position prompts and checks common-prefix invariance. The window collection checks the separate 130-position diagnostic. Each collection requires the same Git commit, executable and firmware digests, unchanged artifact hashes and matching fixture data. Keep the corresponding `build/prefill-cases` directories private. A missing or altered completion cannot qualify a pair.
+
+### Resuming the 130-position regression
+
+[Simhost at d405997](https://github.com/Arcadia-1/deepseek-rtl/issues/22#issuecomment-7723285510) completed the 2- and 7-position paired tests. The reduced 7-position case took 845,522,446 cycles to the first token with serial firmware and 585,854,373 with tiled firmware. Both predictions matched at all 40 observed layers, logits and compressed KV. The longer window run exceeded the 7,200-second allocation. Short cases do not exercise the 128-position wrap.
+
+Use one fresh, persistent Linux checkout on simhost. Start in `full/` after `make env` and `make toolchain`. The [driver](../full/tests/slices.py) uses a separate `--savable` simulator, with both firmware schedules and all numerical checks unchanged. First qualify the mechanism on the short case.
+
+```sh
+make prefill-slice-build slice-test
+py=build/venv/bin/python
+"$py" tests/prefill.py --case short --schedule serial
+"$py" tests/prefill.py --case short --schedule tile
+```
+
+For each of the following two commands, **repeat that command on exit 75 until it returns 0**. Run one slice per allocation if needed. A Python driver exit of 75 means it published a new checkpoint. Any other nonzero code is a failure. A worker timeout can be retried from the last published checkpoint. A capture with no saved checkpoint begins again at cycle zero.
+
+```sh
+"$py" tests/prefill.py --case short --schedule serial --slice-cycles 100000003
+"$py" tests/prefill.py --case short --schedule tile --slice-cycles 100000003
+```
+
+After both complete, require `"$py" tests/prefill.py --case short --collect --sliced --against-continuous`. For each schedule at least one actual process restart is required. AXI logs and counters, token logs, logits, all residual bytes and the compressed prefix must match the uninterrupted control exactly. Serial and tiled results also undergo the usual paired checks.
+
+Then schedule the following jobs independently, repeating on exit 75 as above. Adjust the slice length to fit the worker. The total cycle ceiling stays fixed at 60 billion per window schedule by default.
+
+```sh
+"$py" tests/prefill.py --case window --schedule serial --slice-cycles 1000000000
+"$py" tests/prefill.py --case window --schedule tile --slice-cycles 1000000000
+```
+
+After both return 0 run `"$py" tests/prefill.py --case window --collect --sliced`. Require the complete query order, sparse replay after ring wrap, prefix bounds, output equality and exact burst savings. A pause or a single completed schedule cannot qualify the window.
+
+[The simulator](../full/sim/axi.cpp) stops before observing the next cycle with the clock low. It serializes the Verilated model, sparse RAM, pending responses, split writes, held transfers, random state, counters and trace masks. Weights remain read-only mappings. Two private slots under `build/prefill-slices` alternate so an interrupted save leaves the last published slot intact. Resume verifies the Git ID, executable, firmware and symbol ELF hashes, input files, layout, budget and saved payloads. It restores the corresponding output files before appending. Keep the same checkout path, binaries, private storage and environment. Use only trusted worker state. This is simulation process recovery for reduced fixtures. It adds no chip restart feature and cannot consume earlier unsliced captures or full-checkpoint images.
 
 ### Quantization during projection
 
@@ -84,6 +117,8 @@ The [cache experiment](../full/README.md#store-ordering-and-cpu-performance) iso
 The [residual controller](../full/rtl/ds_residual_dma.sv) uses one arithmetic pipeline for both operations. Each full-width expansion reads five and writes four 32-bit elements per column. Collapse reads four and writes one. Two of each operation per block therefore request 92,160 RAM reads and 51,200 writes at H = 5,120. These counts exclude the CPU and the vocabulary head. A RAM read fetches a 64-bit line even when just one word is used. Additional bandwidth improvements remain possible.
 
 On simhost, run `make -C full residual-test`, then `make -C full residual-real` and `make -C full residual-profile` serially. [The paired runs](../full/tests/residual_real.py) use a common burst executable, the same RV32IMC target, a serial schedule and official layer 0 tensor ranges. Only the second image uses the residual DMA. Require the same pre coefficients, FFN input and output, four residual streams and accepted weight counts. The uninstrumented comparison requires both cycles and writes to drop. Report the absolute 30M-cycle and 313,641-write goals separately. Instrumented runs export both phase tables. Also compare reduced 40-layer results and complete official prompts before changing production defaults.
+
+[The clean d405997 comparison](https://github.com/Arcadia-1/deepseek-rtl/issues/22#issuecomment-7723285510) measured 248,975,997 cycles and 2,848,489 writes for the CPU control versus 134,033,953 cycles and 1,936,911 writes for the residual DMA. All 30,724 observed words and weight transfers matched. Lite reads increased from 279,182 to 299,306. Stack traffic still accounts for 1,645,681 DMA-mode writes. Both absolute performance goals remain open. This comparison covers one full-width BOS block.
 
 ## Expert and channel scaling still required
 
