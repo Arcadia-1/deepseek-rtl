@@ -254,18 +254,23 @@ module cdc_test;
 
         // Next 3 clock pulses must pass cleanly.
         repeat (3) begin #5 icg_clk = 1; #5 icg_clk = 0; end
+        #1;
         if (icg_edges !== 3) begin $display("FAIL ICG enabled edges=%0d", icg_edges); $fatal(1); end
 
-        // Disable both -> 2 cycles must produce 0 extra edges.
+        // Disable both after negedge -> next pulse passes prior en_q=1 and latches 0;
+        // the following 2 pulses must produce 0 extra edges.
         icg_en = 0; icg_test_en = 0;
-        #5 icg_clk = 1; #5 icg_clk = 0; // latches en_q=0 on negedge (edge 4 passes from prior en_q=1)
+        #5 icg_clk = 1; #5 icg_clk = 0; #1;
         repeat (2) begin #5 icg_clk = 1; #5 icg_clk = 0; end
+        #1;
         if (icg_edges !== 4) begin $display("FAIL ICG disable edges=%0d", icg_edges); $fatal(1); end
 
-        // Enable test_en_i (DFT bypass) while en_i=0 -> must resume cleanly.
+        // Enable test_en_i (DFT bypass) after negedge -> next negedge latches 1;
+        // the following 2 pulses must resume cleanly.
         icg_test_en = 1;
-        #5 icg_clk = 1; #5 icg_clk = 0; // negedge latches en_q=1
+        #5 icg_clk = 1; #5 icg_clk = 0; #1;
         repeat (2) begin #5 icg_clk = 1; #5 icg_clk = 0; end
+        #1;
         if (icg_edges !== 6) begin $display("FAIL ICG test_en edges=%0d", icg_edges); $fatal(1); end
 
         // Exercise AXI4-Read CDC under fast-mem (3 vs 5) and slow-mem (7 vs 5).
