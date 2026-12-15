@@ -13,6 +13,8 @@ case "$variant" in
   window-prefill) defs="-DREDUCED -DDS_LONG_WINDOW -DDS_PREFILL -DDS_RESIDUAL -DDS_DOT -DDS_VALUES" ;;
   small-prefill) defs="-DREDUCED -DDS_PREFILL -DDS_RESIDUAL -DDS_DOT -DDS_VALUES" ;;
   prefill) defs="-DDS_PREFILL -DDS_RESIDUAL -DDS_DOT -DDS_VALUES" ;;
+  prefill-raw) defs="-DDS_PREFILL -DDS_RESIDUAL -DDS_DOT -DDS_VALUES -DDS_RAW_VALUES" ;;
+  prefill-raw-profile) defs="-DDS_PREFILL -DDS_RESIDUAL -DDS_DOT -DDS_VALUES -DDS_RAW_VALUES -DDS_PROFILE_PHASES" ; strip= ;;
   prefill-dot) defs="-DDS_PREFILL -DDS_RESIDUAL -DDS_DOT" ;;
   prefill-dot-profile) defs="-DDS_PREFILL -DDS_RESIDUAL -DDS_DOT -DDS_PROFILE_PHASES" ; strip= ;;
   prefill-control) defs="-DDS_PREFILL -DDS_RESIDUAL" ;;

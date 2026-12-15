@@ -488,11 +488,19 @@ typedef struct { u32 address, probability; } ValueSlot;
 static ValueSlot values[WIN+KEEP] __attribute__((aligned(8)));
 _Static_assert(sizeof(ValueSlot)==8 && WIN+KEEP<=640 && D<=512 && D%32==0,
                "attention value DMA dimensions");
-static void sum_values(int n,float *out){
+static void sum_values(int n,float *out,float sum){
+    u32 command=D|(1u<<17)|((u32)n<<18);
+#ifdef DS_RAW_VALUES
+    (void)sum;
+#else
+    // Include the sink and use the unrounded exponentials, as in the CPU path.
+    IO[MixCoeff]=bits(sum);
+    command|=1u<<28;
+#endif
     IO[MixStreams]=(u32)(uintptr_t)values;
     IO[MixVector]=(u32)(uintptr_t)out;
     __asm__ volatile("" ::: "memory");
-    IO[MixStart]=D|(1u<<17)|((u32)n<<18);
+    IO[MixStart]=command;
     (void)IO[MixCoeff];
     __asm__ volatile("" ::: "memory");
 }
@@ -532,10 +540,12 @@ static void attention_heads(const Layer*l,int layer,int pos,float*w){
 #endif
         }
 #ifdef DS_VALUES
-        sum_values(local+count,res);
+        sum_values(local+count,res,sum);
 #endif
+#if !defined(DS_VALUES) || defined(DS_RAW_VALUES)
         float inv_sum=1.f/sum;
         for(int j=0;j<D;j++)res[j]=normalize_bf(res[j],sum,inv_sum);
+#endif
         rotate(res,D,pos,src>=0,1);
     }
 #ifndef DS_PREFILL

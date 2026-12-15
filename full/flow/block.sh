@@ -83,7 +83,7 @@ for src in $sources; do
         fi
     fi
     if [ "$top" = ds_residual_dma ]; then
-        src="full/rtl/ds_mix_round.sv full/rtl/ds_mix_mac.sv $src"
+        src="full/rtl/ds_mix_round.sv full/rtl/ds_mix_mac.sv full/rtl/ds_value_normalize.sv $src"
     fi
     if [ "$mode" = blocks ]; then
         prep="$prep

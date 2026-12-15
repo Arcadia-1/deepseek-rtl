@@ -154,15 +154,26 @@ Keep the per-image logs and snapshots in `full/build/layer0` private. Diagnostic
 
 ### Attention value sum
 
-[The private-stack measurement](https://github.com/Arcadia-1/deepseek-rtl/issues/22#issuecomment-7728424842) at a211b7f spent 28,756,299 instrumented cycles in attention heads. That phase also includes rotations, score calculation, exponentials and normalization. The new [value reduction](../full/hardware.md#attention-value-sum) changes only the weighted vector sum. Its speedup remains unmeasured.
+[The real-weight BOS measurement](https://github.com/Arcadia-1/deepseek-rtl/issues/22#issuecomment-7738967746) on parent 125cb19 reduced uninstrumented block-0 cycles from 52,316,332 to 39,358,024 by moving the weighted sum to the residual MAC. Its instrumented run still spent 16,252,425 of 39,858,245 cycles in attention heads. That phase includes rotations, scores, exponentials and normalization. This experiment moves the final 64 × 512 normalizations per full-width block into the same [value controller](../full/hardware.md#attention-value-sum). Its effect on latency remains unmeasured.
 
-For S slots and D elements the controller reads S descriptors, S × D/2 aligned source lines and one additional line per half-line offset source. It writes D output words once per head. The extra 2 KiB of 1R1W SRAM receives S × D writes and S × D reads, including final readout. Count the CPU's two descriptor stores per slot and the impact of cache invalidations when measuring total traffic.
+For S slots and D elements the controller reads S descriptors, S × D/2 aligned source lines and one additional line per half-line offset source. It writes D output words once per head. The 2 KiB SRAM receives S × D writes and S × D reads in raw mode including final readout. Normalization adds D local reads and D local writes and at most 13D active controller clocks per head. The CPU supplies one denominator per head and skips the normalization pass over the output. Count descriptor stores, cache invalidation and subsequent inverse rotation in the traffic measurement.
 
-On simhost run `make -C full stack-build values-soc-test values-real values-profile` serially. The [pin-level test](../full/tests/value_soc.py) first drives one 512-element head with 1, 3, 129 and 640 synthetic slots through both CPU stack configurations. It warms the destination cache before launch and requires every FP32 word and both unaligned neighbours to match after DMA. Each case must issue exactly 512 external writes and no weight bursts. These cases reuse three vectors. Their cycle counts include boot and token export and exclude attention score calculation.
+Run these comparisons serially on simhost in a fresh checkout with the pinned weight ranges. Keep the uninstrumented and profile captures separate.
 
-Both full-width BOS captures use the same private-stack top, tiled schedule and ordered dots. The `stack-dot` control uses `prefill-dot.elf` with CPU value sums. The `stack` candidate uses `prefill.elf` with DMA sums. Require all 30,724 BOS words and weight counters to agree. Report Lite reads, writes and cycles separately. Uninstrumented cycles and writes must fall without increased stack traffic. Report the 30 million cycle and 313,641 write goals independently.
+```sh
+make -C full stack-build values-soc-test
+make -C full normalize-real normalize-profile
+for mode in stack-raw stack
+do
+  cmp "full/build/layer0/$mode-state.u32" "full/build/layer0/$mode-profile-state.u32"
+done
+```
 
-Compare each mode's `build/layer0/*-state.u32` with its matching profile snapshot. Retain both phase tables and compare end-to-end latency at the measured clock. BOS has only one visible slot. Require the reduced multi-position serial and tiled comparisons below, the 130-position window and separate checkpoint evidence before extrapolating to long prompts. The three-way integrated test above keeps CPU value sums in every arm to isolate dot products.
+The [arithmetic test](../full/tests/value_normalize.cpp) compares against native FP32 division and BF16 rounding. It requires examples where direct BF16 division would differ in both directions. The [pin-level test](../full/tests/value_soc.py) drives a 512-element head with 1, 3, 129 and 640 synthetic slots through both stack configurations, in raw and normalized modes. Require all output words, both unaligned neighbours and prelaunch poison reads to match, with identical work reads across modes, exactly 512 external writes and no weight bursts. These cases reuse three vectors and exclude scoring.
+
+Both BOS captures use the same private-stack top, tiled schedule, ordered dots and DMA sums. The `stack-raw` control uses `prefill-raw.elf` with CPU normalization. The `stack` candidate uses `prefill.elf` with normalized writeback. Require all 30,724 BOS words and weight counters to agree. Uninstrumented cycles and writes must fall with no external stack access. Report reads, both phase tables and the 30 million cycle and 313,641 write goals separately. The optional `values-real` and `values-profile` targets compare the entire value path against `stack-dot` with CPU sums and normalization.
+
+Compare elapsed time using each design's measured clock before drawing a speed conclusion. BOS has only one visible slot. Require the reduced multi-position comparisons below, the 130-position window and separate checkpoint evidence before extrapolating to long prompts.
 
 ### Private stack experiment
 

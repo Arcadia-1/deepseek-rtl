@@ -138,15 +138,17 @@ For each column, collapse starts from positive zero and adds the four weighted r
 
 Tiled firmware launches one weighted vector reduction per head. The CPU constructs an eight-byte aligned list of 1 to 640 entries in linker-allocated RAM. Each entry contains a little-endian 32-bit source address followed by a nonnegative BF16 weight at most one, padded with 16 zero low bits. The weight is the rounded exponential before normalization. The sink contributes only to the CPU denominator.
 
-1. Write the list address to register 42 and the destination to 43. Leave the coefficient queue empty.
-2. Write `(slots << 18) | (1 << 17) | D` to register 44. Bits 31–28 and 16 must be zero. D is a multiple of 32 from 32 through 512.
-3. Wait for the completion fence by reading register 41. Consume D full FP32 sums in RAM. The CPU uses the original denominator, BF16 normalization and inverse rotation.
+1. For normalized output, write exactly one FP32 denominator to register 41. Firmware starts from the sink exponential and adds the unrounded slot exponentials in order. At least one term is one after maximum subtraction. Hardware accepts [1, 641] and checks the coefficient count before issuing any list read. Firmware is responsible for matching this denominator to the scores. For the raw control leave the coefficient queue empty.
+2. Write the list address to register 42 and the destination to 43. Write `(normalize << 28) | (slots << 18) | (1 << 17) | D` to register 44. Bits 31–29 and 16 must be zero. D is a multiple of 32 from 32 through 512. The command consumes both pointers and the coefficient queue.
+3. Fence completion by reading register 41. Bit 28 selects normalized upper-half BF16 words with zero padding. With bit 28 clear the CPU receives FP32 sums and normalizes them in software. Firmware applies inverse rotation in both cases.
 
 Vectors are word-aligned. Each source contains D finite upper-half BF16 words with zero padding. Both vectors and the list must fit within [0x10000, 0x03E00000). Sources may repeat or overlap each other. They must be disjoint from the list and destination, which must also be disjoint from each other.
 
 The first slot starts each column at positive zero. Subsequent slots read the previous FP32 sums from a synchronous 512 × 32 1R1W SRAM. Each column uses separate FP32 product and add rounding in list order. The next slot waits for all prior writes to retire. The controller reuses both words of each line where possible and ignores neighbouring words outside the source span.
 
-List, data and arithmetic errors halt with 0x123 before any destination write. Transport errors retain the AXI diagnostics. During final writeback each acknowledged word invalidates its CPU cache row. A bus fault during writeback can leave a partial destination. Reset and restore external state before retrying. The first slot overwrites every live SRAM entry on restart.
+The [normalizer](rtl/ds_value_normalize.sv) replaces each sum in the same SRAM before writeback. It preserves the two roundings of FP32 division followed by BF16 conversion. Both use nearest even with gradual underflow and signed zero. The restoring divider produces up to eight significant bits, including the leading bit. With divisor significand B and twice the final residue R, the exact quotient rounds to the FP32 encoding of the BF16 midpoint when `abs(R - B) <= floor(B / 65536)`. This follows from the 16-bit spacing difference and the even FP32 low bit of every midpoint. Inside that interval the retained BF16 low bit chooses the result. Outside it the nearer BF16 value wins. Subnormal outputs use the fixed minimum exponent and fewer quotient bits.
+
+List, data and arithmetic errors halt with 0x123 before any destination write, including a BF16 overflow at the final column. Transport errors retain the AXI diagnostics. During final writeback each acknowledged word invalidates its CPU cache row. A bus fault during writeback can leave a partial destination. Reset and restore external state before retrying. The first slot overwrites every live SRAM entry on restart.
 
 ## Ordered dot product
 
@@ -158,7 +160,7 @@ The same controller supports a read-only command on `Prefill=1`. The tiled firmw
 
 The controller uses one aligned 64-bit RAM read per touched line per operand. Identical pointers fetch one stream for a sum of squares. Each input is a finite BF16 value in bits 31–16 with bits 15–0 clear. Unused neighbors outside the span are ignored. Starting at +0, process indices in ascending order. Round each product and each sum separately to binary32 with ties to even. The next term waits for the preceding rounded sum. There is no final BF16 rounding, RAM write or cache invalidation. A bad command, operand or overflow raises 0x123. An AXI read response error raises 0x303 through the bridge.
 
-The firmware uses this command for the sum in RMS normalization, attention query-key products and sparse index scores. The inverse square root, normalization scaling, rotary embeddings, softmax and weighted sum of values still execute in firmware. The serial firmware remains an independent software reduction control.
+The firmware uses this command for the sum in RMS normalization, attention query-key products and sparse index scores. The inverse square root, RMS scaling, rotary embeddings, exponentials and softmax denominator still execute in firmware. Tiled firmware uses the value command for reduction and normalization. Serial firmware remains an independent software control.
 
 ## Arithmetic and schedule
 
