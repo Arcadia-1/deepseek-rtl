@@ -21,6 +21,12 @@ make verify-real
 - `make verify-real` needs HTTP Range access to selected official weights. It builds the standalone oracle first and runs the compact and burst replays in sequence. The compact and burst simulation models use randomized initialization. Simulation builds check enabled addresses on SRAMs with non-power-of-two depths.
 - To use an existing [Python environment](requirements.txt), set `PYTHON=/absolute/path/to/python` on the make command line. Run the release image on a host with the complete raw files. The reduced firmware is only for regression.
 
+### Completion and input integrity
+
+On simhost, `make completion-test` runs short [RV32 programs](tests/completion_soc.py) through the logical, AXI-Lite and burst tops and the [deployment reader](deploy/run.py). This target is included in `make verify`. Test a clean budget stop and an early EOS, then force a software stop, trap, timeout and missing weight after the first token. A failed invocation must return no answer. A clean halt with an incomplete, excessive, post-EOS or out-of-vocabulary sequence must also fail.
+
+The [logical bus model](sim/ram.cpp) requires unique weight slots and nonempty, disjoint RAM loads in `memory.txt`. Every byte of a weight request must be present, even when the missing bytes would have been zeros. The test covers all partially backed final reads of a four-byte scalar and an eight-byte BF16 matrix beat, plus exact endpoints and adjacent RAM segments. The logical test bench reports an image error on a missing byte. AXI response errors still follow the hardware fault protocol.
+
 ### Store ordering and CPU performance
 
 `make cache-proof` checks a symbolic physical word for 14 steps with two cache rows, arbitrary aliases, byte enables, probes and RAM stalls. The issuer must hold a pending request. DMA invalidates only while the CPU is idle. The RAM model updates at cache acceptance, so this check assumes ordered stores and coherent refills. Require one successful proof and a separate reachable fill, neighboring store and hit in `build/cache-proof.log`. Queue ordering, liveness and full-depth behavior need separate coverage.
@@ -76,7 +82,7 @@ make build/burst/Vds_soc_burst
 
 If the validated raw files already exist in `/data/ds1214/raw`, omit the fetch step. The image command requires a fresh destination and emits RAM segments, `axi.json`, `map.cfg`, `axi.txt` and `memory.txt`. It references the original shard paths. The full simulation builds bind the repository root when compiling the coefficient ROMs. Rebuild if the checkout moves. Use `DS_LIMIT` for a cycle budget. A timeout is a failure. `DS_PROFILE` logs cumulative traffic and cycle counters on progress changes. `DS_LOGITS=129280` exports release logits on each accepted token to `image/logits.f32`.
 
-For a one-shot run from `full/`, the following wrapper builds the simulator and creates a temporary image. Use a persistent image for trace collection.
+For a one-shot run from `full/`, the following wrapper builds the simulator and creates a temporary image. Use a persistent image for trace collection. Diagnostic output remains live on stderr. The wrapper decodes the answer once, after the process exits successfully and the [completion checks](deploy/completion.py) match the accepted token count, clean halt, vocabulary and generation budget. A terminal EOS counts toward the budget and is omitted from the displayed answer. When driving the simulator directly, discard all token records from a failed invocation.
 
 ```sh
 build/venv/bin/python deploy/run.py burst --root /data/ds1214 --prompt 'Explain sparse attention.' --new 1
