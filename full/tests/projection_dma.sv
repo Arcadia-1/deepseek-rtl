@@ -55,12 +55,19 @@ module projection_test;
         end
     endfunction
     function automatic [31:0] expected(input integer t, input integer row_id);
-        integer power;
+        integer lead, exponent;
+        reg [31:0] eighths, magnitude;
         begin
-            power = $clog2(width_k) + t + (row_id>=32);
-            // 32.125 and 32.375 are BF16 midpoints on opposite parities.
-            expected = ((127+power)<<23) | ((row_id%2)<<31) |
-                       ((width_k==32 && t%2==1) ? 32'h00020000 : 0);
+            // Sum in eighths after the FP8 ties at sample 1 round to one.
+            // At K=32 sample 0 adds 1/8 or 3/8, exercising both BF16 ties.
+            // Normalize the actual sum, including all non-power-of-two K.
+            eighths = 8*width_k;
+            if (width_k==32) eighths = eighths + (t%2==0 ? 1 : 3);
+            lead = $clog2(eighths+1)-1;
+            exponent = 127 + lead-3 + t + (row_id>=32);
+            magnitude = (exponent<<23) | ((eighths<<(23-lead)) & 32'h007fffff);
+            expected = ((row_id%2)<<31) |
+                       ((magnitude + 32'h7fff + magnitude[16]) & 32'hffff0000);
         end
     endfunction
     // Return a full, aligned line, even when the command starts at +4.
@@ -123,6 +130,9 @@ module projection_test;
                 @(negedge clk);
                 slot=i+4; arg=dest(bad==3 ? 0 : i);
                 if (bad==4 && i==n-1) configure=0;
+                // One-word overlap between the last two active outputs.
+                if (bad==8 && i==3) arg=dest(2)+4;
+                if (bad==9 && i==3) arg=dest(2)-4;
                 @(negedge clk);
             end
             configure=0; launch=1; arg=bad==5 ? 4 : n-1;
@@ -143,13 +153,24 @@ module projection_test;
     initial begin
         width_k=32; nrows=1;
         reset();
+        // Independent anchors for 1280, negative scale rollover and BF16 ties.
+        width_k=1280;
+        if (expected(0,0)!==32'h44a00000 || expected(1,33)!==32'hc5a00000)
+            $fatal(1,"projection reference for K=1280");
+        width_k=32;
+        if (expected(0,0)!==32'h42000000 || expected(1,0)!==32'h42820000)
+            $fatal(1,"projection reference for BF16 midpoints");
         run_case(4,32,33);
+        run_case(4,96,33);
         run_case(1,256,33);
         run_case(3,8192,2);
         run_case(2,1280,33);
-        for (integer bad=1;bad<=7;bad=bad+1) begin
+        run_case(2,5120,2);
+        run_case(1,6144,2);
+        run_case(1,8160,2);
+        for (integer bad=1;bad<=9;bad=bad+1) begin
             reset();
-            issue(2,bad==6 ? 8224 : 32,bad==7 ? 0 : 1,bad);
+            issue(bad>=8 ? 4 : 2,bad==6 ? 8224 : 32,bad==7 ? 0 : bad>=8 ? 2 : 1,bad);
             repeat(8) @(negedge clk);
             if (!fault || reads || written || payload || scale_reads || ram_valid || master_request)
                 $fatal(1,"invalid descriptor %d",bad);
