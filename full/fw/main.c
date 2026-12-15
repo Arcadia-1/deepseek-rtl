@@ -176,9 +176,12 @@ static float gate_score(float a){
     return r*invsqrt(r);
 }
 static u32 encode8(float a){
+    u32 mag=bits(a)&0x7fffffffu;
+    if(mag>0x7f800000u)return 0x7f; // E4M3FN NaN must fit in its lane
+    if(mag==0x7f800000u)return 0x7e|((bits(a)>>24)&128);
     float v=ab(e4(a));
     u32 code=v<.015625f?(u32)(v*512):((bits(v)>>20)-(120<<3));
-    return code|(a<0?128:0);
+    return (code&127)|(a<0?128:0);
 }
 static void alternate_gate(const Layer*l,const float*x){
     static float score[384];

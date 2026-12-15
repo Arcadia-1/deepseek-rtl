@@ -103,8 +103,22 @@ static void run(unsigned fmt,unsigned k,unsigned rows,bool stalls,bool invalid=f
         }
         tick(t);
     }
-    check(out==rows && beats==words.size() && samples==(fmt==2?scales.size():0),"transfer count");
+    if(invalid){
+        check(!out && !t.request && !t.valid && beats==Words,"fault leaked a row or later request");
+    }else check(out==rows && beats==words.size() && samples==(fmt==2?scales.size():0),"transfer count");
     check(bool(t.fault)==invalid,"fault");
+    t.final();
+}
+// Subnormal times a large finite operand is exactly representable.
+static void subnormal(unsigned fmt, uint16_t x, uint32_t w, float expected){
+    Vds_dense t;
+    t.clk=0;t.rst_n=0;t.push=t.start=t.ready=t.consume=0;t.eval();tick(t);
+    t.rst_n=1;t.fmt=fmt;t.width_k=32;t.nrows=1;t.push=1;
+    for(unsigned i=0;i<32;i++){t.x=i?0:x;tick(t);}
+    t.push=0;t.start=1;tick(t);t.start=0;t.ready=1;
+    for(unsigned j=0;j<Words;j++)drive(t,j,j?0:w);
+    for(unsigned i=0;i<100 && !t.valid;i++)tick(t);
+    check(!t.fault && t.valid && t.result==bits(expected),"subnormal product");
     t.final();
 }
 static void reject(unsigned fmt,unsigned k,unsigned pushed,unsigned rows,bool concurrent=false){
@@ -135,7 +149,11 @@ int main(){
         run(fmt,96,65,true);
         run(fmt,5120,33,false);
         run(fmt,32768,2,true);
-        run(fmt,32,1,true,true);
+        run(fmt,256,33,true,true);
     }
+    subnormal(0,0x0040,0x7f000000,1.f);
+    subnormal(1,0x8040,0x7f00,-1.f);
+    subnormal(0,0x7f00,0x00400000,1.f);
+    subnormal(1,0x7f00,0x8040,-1.f);
     std::cout<<"PASS dense "<<8*Words<<" lanes: 15 arithmetic + 9 rejection/restart cases, FP32/BF16/FP8, K=32..32768, 32-row scale reuse, stalls, nonfinite faults\n";
 }
