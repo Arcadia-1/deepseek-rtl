@@ -2,6 +2,18 @@
 
 The implementation target is **ICsprout55 v2 SC9T BASIC SVT**. The 667-bit `ds_soc_burst` interface defines the on-chip compute subsystem boundary. Integration connects it to a NoC, memory controllers and system control. Package pads, external memory PHYs and clock-domain crossings require separate integration.
 
+## Two-clock integration handoff
+
+[The optional two-clock burst top](../hardware.md#optional-two-clock-weight-interface) adds independent memory clock and coordinated reset pins. Keep the original single-clock top as a separate implementation. On simhost run `make -C full cdc-test cdc-structural cdc-soc-test` after environment setup. The isolated structural job checks the depths, widths, ports and clock directions in `build/cdc-hierarchy.json`. The integrated job also checks the flattened SoC for loops and combinational handshakes. The ordinary single-clock inventory excludes the two FIFOs.
+
+The recovery test uses a core period of 10 simulation units and memory periods of 6 and 14. Each run checks both half-periods after reset release and reports its ratio only after the fault, drain and restart sequence passes. Require both lines from the unmodified timing build with no zero-delay warning waiver. These simulation ratios do not establish a physical frequency.
+
+- The default request payload store is 8 × 53, written on `core_clk` and read on `mem_clk`. The 8 × 259 response store uses the opposite directions. Both need independent 1R1W clocks, a one-cycle enabled read and held output while disabled. Qualify an authorized macro or explicitly cost and time a register implementation. Same-address read and write must never coincide.
+- Preserve both stages of each Gray pointer synchronizer and the reset release chains. Check domain crossings and reset recovery/removal after mapping. Constrain each source Gray register to the first receiving stage for maximum datapath delay and bus skew within one fast clock period including margin. Verify these constraints survive exception ordering. Time the second stages in the receiving domains and inspect synchronizer placement and MTBF. Check minimum asynchronous reset pulse widths and endpoint reset coverage.
+- The standalone `ds_icg` model is transparent while the clock is low. With `DS_ICS55_ICG` defined, provide a private `ds_ics55_icg` adapter with `clk_i`, `en_i`, `test_en_i` and `clk_o` ports. Verify the actual library polarity, enable timing, minimum pulse width and scan behavior. No engine clock is gated by this wrapper yet.
+
+Single-clock block STA, generic FIFO simulation and a correct post-reset token do not establish physical CDC safety, scan coverage or power savings. Keep process views private and list missing adapters or constraints in #13.
+
 ## Shared Linux worker
 
 Use a clean checkout and record the Git SHA, Yosys/ABC and OpenSTA versions and all return codes. Prerequisites include Python 3.11+, uv, Docker, curl, Yosys with yosys-config, ABC and network access. The historical baseline used Yosys 0.65, Verilator 5.048 and OpenSTA 2.0.17. The [shared worker report](https://github.com/Arcadia-1/deepseek-rtl/issues/22#issuecomment-7715245115) records Yosys 0.71, Verilator 5.054, Icarus 14.0 development and Verible v0.0-4318-g18044dc8 for 1f2b421, with generic replay fixed at 275e83f. Use Yosys ≥ 0.71, Verilator ≥ 5.054 and Icarus ≥ 13. The [container](Dockerfile.sta) builds [OpenSTA 3eb8c695](https://github.com/The-OpenROAD-Project/OpenSTA/commit/3eb8c695ffd3e65eba8ff7c9db072f0cc51351fc) and pinned CUDD from source. Backend qualification is pending.

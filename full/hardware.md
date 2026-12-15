@@ -5,8 +5,17 @@
 | Top | Matrix access | System access |
 |---|---|---|
 | [ds_soc_burst](rtl/ds_soc_burst.sv) | Independent 256-bit read-only AXI4 INCR, 16 outstanding by default | 64-bit AXI4-Lite for CPU, RAM, KV, scales and scalar weights |
+| [ds_soc_burst_cdc](rtl/ds_soc_burst_cdc.sv) | Same weight interface in the memory clock domain | AXI4-Lite, host and token pins stay in the core clock domain |
 | [ds_soc_axi](rtl/ds_soc_axi.sv) | Shared 64-bit AXI4-Lite, one transaction at a time | Fair arbitration with the CPU |
 | [ds_soc](rtl/ds_soc.sv) | Logical shard and offset, 64-bit default | Local RAM pins for core verification |
+
+## Optional two-clock weight interface
+
+`ds_soc_burst_cdc` wraps the existing burst top. It carries ordered, single-ID reads over independent request and response FIFOs. Each has eight slots by default. FIFO capacity counts individual addresses or data beats. The core's outstanding counter still counts requests from acceptance on the core side through the corresponding RLAST on that side.
+
+Drive `hard_rst_n` from a shared system reset. Assertion clears both link directions asynchronously. Deassertion passes through two local stages per clock. Use the exported `core_rst_n` and `mem_rst_n` to coordinate the corresponding endpoints. Honor the synchronous core reset interval below. An endpoint must discard all old transactions on hard reset. A clock can start late, but both clocks must run for transfers to complete. If the memory system can retain responses across reset, isolate and drain it before restarting the link.
+
+During soft recovery leave both clocks running and the link out of reset. The core must still retire pending responses, including any held in either FIFO. Hold `fault_clear` until `cfg_ready` returns. Resetting just the memory target, clearing a FIFO in isolation or stopping the clock on `halted` can strand outstanding credits. Use a coordinated hard reset on timeout.
 
 ## Boot and fault recovery
 

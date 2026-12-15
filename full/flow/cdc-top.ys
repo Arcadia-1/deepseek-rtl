@@ -1,0 +1,14 @@
+# Append to the base SoC read_verilog commands, before its hierarchy pass.
+read_verilog -sv full/rtl/ds_cdc_storage.sv full/rtl/ds_async_fifo.sv full/rtl/ds_axi_cdc.sv full/rtl/ds_soc_burst_cdc.sv
+hierarchy -simcheck -top ds_soc_burst_cdc
+proc
+opt
+select -assert-count 1 ds_soc_burst_cdc/c:weights
+select -assert-count 1 ds_soc_burst_cdc/c:soc
+write_json full/build/cdc-top.json
+flatten
+opt_clean
+check -assert
+scc -expect 0
+select -assert-none t:$dlatch
+select -assert-none ds_soc_burst_cdc/i:*ready ds_soc_burst_cdc/i:*valid %u %coe* %a ds_soc_burst_cdc/o:* %i
