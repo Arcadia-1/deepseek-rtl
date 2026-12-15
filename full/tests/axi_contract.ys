@@ -1,4 +1,4 @@
-read_verilog -sv -formal rtl/ds_weight_map.sv rtl/ds_axi_bridge.sv tests/axi_contract.sv
+read_verilog -sv -formal rtl/ds_axi_bridge.sv tests/axi_contract.sv
 prep -top axi_contract -flatten
 async2sync
 chformal -lower

@@ -5,7 +5,7 @@ ROM = ../rtl/gate.hex ../rtl/silu.hex
 SIM = build/obj/Vds_soc
 AXI = build/axi/Vds_soc_axi
 VL = --x-initial unique --x-assign unique -Wno-TIMESCALEMOD -Wno-PINMISSING -Wno-DECLFILENAME
-SIM_FLAGS = $(VL) -DDS_CHECK_SRAM
+SIM_FLAGS = $(VL) -DDS_CHECK_SRAM '-DDS_ROM_ROOT="$(abspath ..)"'
 .PHONY: all env lint smoke synth chip axi-synth bridge-test audit probe axi-probe index-test tp-test boot-test
 all: chip index-test packed-test smoke
 chip: lint build/release.elf cache-test cache-proof store-test dense-test bridge-test bridge-proof
@@ -23,6 +23,7 @@ env: | build
 	uv venv --allow-existing build/venv --python 3.12
 	uv pip install --python $(PYTHON) -r requirements.txt
 lint: | build
+	$(PYTHON) ../scripts/make_rom.py --check
 	$(PYTHON) deploy/physical.py --check
 	$(PYTHON) tests/physical_test.py
 	verilator --lint-only $(VL) --top-module ds_soc_axi $(RTL)
@@ -107,8 +108,8 @@ $(BURST): $(RTL) $(ROM) sim/axi.cpp sim/layer_trace.hpp tests/halt.hpp | build
 halt-test: $(AXI) $(BURST)
 	iverilog -g2012 -s host_output_test -o build/host-output rtl/ds_host_output.sv tests/host_output.sv
 	vvp build/host-output
-	cd .. && full/$(AXI) --halt-test
-	cd .. && full/$(BURST) --halt-test
+	$(AXI) --halt-test
+	$(BURST) --halt-test
 .PHONY: burst-check
 burst-check: $(BURST) build/probe.elf build/moe-probe.elf build/symbols.elf audit
 	DS_TEST_RESTART=1 DS_BURST=1 $(PYTHON) tests/probe.py --axi
@@ -166,8 +167,8 @@ verify: all halt-test tile-test dma-test dense-wide-test burst-test burst-proof 
 # Compact and burst use the same memory images. Do not overwrite a running test.
 verify-real:
 	$(MAKE) -C .. PYTHON="$(abspath $(PYTHON))" checkpoint
-	DS_CURRENT_ORACLE=1 $(MAKE) boot-test axi-moe layer0
-	DS_CURRENT_ORACLE=1 $(MAKE) burst-check
+	$(MAKE) boot-test axi-moe layer0
+	$(MAKE) burst-check
 
 .PHONY: dma-test
 dma-test: | build

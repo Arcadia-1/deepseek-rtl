@@ -1,6 +1,6 @@
 # DeepSeek-V4.1-Flash-1214 text inference
 
-[Chip interface](hardware.md) · [Burst RTL](rtl/ds_soc_burst.sv) · [Firmware](fw/main.c) · [ASIC flow](flow/README.md) · [Historical reports](reports/README.md)
+[Chip interface](hardware.md) · [Burst RTL](rtl/ds_soc_burst.sv) · [Firmware](fw/main.c) · [ASIC flow](flow/README.md) · [Historical reports](https://github.com/Arcadia-1/deepseek-rtl/tree/8bd8193f26f3e21f31e2cdb7b509890cf6ed1662/full/reports)
 
 The goal is to execute all 40 decoder layers and greedy text generation on an ICsprout55 v2 subsystem. The [official checkpoint](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/tree/1589ebaad349c28fa53ee02584ff0b48c1728522) is pinned to `1589ebaad349c28fa53ee02584ff0b48c1728522`. The host tokenizes the prompt, prepares the token lookup and RoPE tables, loads the firmware and weights and decodes output IDs. PicoRV32 firmware runs the model with dense and MoE hardware. There is no online inference dependency.
 
@@ -50,7 +50,7 @@ After `make verify-real`, run the following from `full/` on the shared worker.
 DS_PROFILE=1 DS_BURST=1 build/venv/bin/python tests/layer0.py
 ```
 
-This replay builds a separate unstripped `profile.elf` with phase markers in progress bits 31–28. The release firmware has no markers. The simulator records cycles, percentage, Lite transactions, bursts, beats and the overlap of each phase with the global burst window in `build/layer0/phases.csv`. The simulator counts Lite reads at address acceptance and writes once both address and data have arrived. The `LITE` line and CSV split `rd_` and `wr_` by instruction fetch, stack, work data including constants, packed KV, weights and other addresses. These counts include DMA traffic and exclude cache hits. The test requires all 15 phase categories and reconciles each class with the run totals. Use the uninstrumented run for performance acceptance. The diagnostic counts include marker instructions and MMIO stalls. To profile the compact port, unset `DS_BURST` and save the previous CSV first.
+This replay builds a separate unstripped `profile.elf` with phase markers in progress bits 31–28. The release firmware has no markers. The simulator records cycles, percentage, Lite transactions, bursts, beats and the overlap of each phase with the global burst window in `build/layer0-burst-profile/phases.csv`. The simulator counts Lite reads at address acceptance and writes once both address and data have arrived. The `LITE` line and CSV split `rd_` and `wr_` by instruction fetch, stack, work data including constants, packed KV, weights and other addresses. These counts include DMA traffic and exclude cache hits. The test requires all 15 phase categories and reconciles each class with the run totals. Use the uninstrumented run for performance acceptance. The diagnostic counts include marker instructions and MMIO stalls. To profile the compact port, unset `DS_BURST`. The compact profile writes `build/layer0-axi-profile/phases.csv`. Probe and MoE images also have separate compact and burst directories. Controlled CPU and residual comparisons (`DS_CACHE_MODE` / `DS_MIX_MODE`) share `build/layer0`. The raw range cache, audit images and standalone reference remain shared.
 
 ## Full checkpoint on a large worker
 
@@ -65,7 +65,7 @@ make build/burst/Vds_soc_burst
 (cd .. && DS_PROFILE=1 DS_LOGITS=129280 full/build/burst/Vds_soc_burst /data/ds1214/image)
 ```
 
-If the validated raw files already exist in `/data/ds1214/raw`, omit the fetch step. The image command requires a fresh destination and emits RAM segments, `axi.json`, `map.cfg`, `axi.txt` and `memory.txt`. It references the original shard paths. Run built simulators from the repository root to resolve coefficient ROMs. Use `DS_LIMIT` for a cycle budget. A timeout is a failure. `DS_PROFILE` logs cumulative traffic and cycle counters on progress changes. `DS_LOGITS=129280` exports release logits on each accepted token to `image/logits.f32`.
+If the validated raw files already exist in `/data/ds1214/raw`, omit the fetch step. The image command requires a fresh destination and emits RAM segments, `axi.json`, `map.cfg`, `axi.txt` and `memory.txt`. It references the original shard paths. The full simulation builds bind the repository root when compiling the coefficient ROMs. Rebuild if the checkout moves. Use `DS_LIMIT` for a cycle budget. A timeout is a failure. `DS_PROFILE` logs cumulative traffic and cycle counters on progress changes. `DS_LOGITS=129280` exports release logits on each accepted token to `image/logits.f32`.
 
 For a one-shot run from `full/`, the following wrapper builds the simulator and creates a temporary image. Use a persistent image for trace collection.
 
