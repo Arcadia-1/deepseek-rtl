@@ -70,6 +70,9 @@ static int hot_paths(void){
 }
 
 int main(void){
+    if(encode8(val(0x7fc00000u))!=0x7f || encode8(val(0xff800001u))!=0x7f ||
+       encode8(val(0x7f800000u))!=0x7e || encode8(val(0xff800000u))!=0xfe ||
+       (0x3800u|encode8(val(0x7fc00000u)))!=0x387f)return 17;
     int failed=hot_paths();
     if(failed)return failed;
     u32 seed=1214;

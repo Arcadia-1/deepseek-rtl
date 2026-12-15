@@ -23,3 +23,9 @@ obj_dir/
 /reports/
 /full/prebuilt/
 /full/reports/
+
+# Private inference traces
+*.f32
+trace.json
+tokens.log
+axi.log

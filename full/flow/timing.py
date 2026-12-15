@@ -7,9 +7,9 @@ import re
 
 DIR = Path(__file__).resolve().parents[1] / 'build/ics55'
 BLOCKS = ('ds_bf_round', 'ds_dot8', 'ds_dot32', 'ds_store_queue', 'ds_quant', 'ds_swiglu',
-          'ds_stream_dma', 'ds_axi_bridge')
-LOGIC_BLOCKS = ('ds_dense', 'ds_axi_stream', 'ds_wide_dma')
-MEMORY_BLOCKS = ('ds_axi_stream', 'ds_dense')
+          'ds_stream_dma', 'ds_axi_bridge', 'ds_fp8_block', 'ds_host_output', 'ds_residual_dma')
+LOGIC_BLOCKS = ('ds_dense', 'ds_axi_stream', 'ds_wide_dma', 'ds_cpu_cache', 'ds_stack_ram')
+MEMORY_BLOCKS = ('ds_axi_stream', 'ds_dense', 'ds_stack_ram')
 
 
 def read_area(block):
@@ -65,12 +65,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--require', type=int, choices=(100, 250, 500), default=100)
     parser.add_argument('--dense', action='store_true', help='require all 32-lane dense macro cases')
+    parser.add_argument('--stack', action='store_true', help='require private stack macro cases')
     parser.add_argument('--stream', action='store_true', help='require AXI stream backlog macro cases')
     parser.add_argument('--logic-only', action='store_true', help='only use isolated memory-cut logs')
     args = parser.parse_args()
     scope = 'logic-only' if args.logic_only else 'blocks'
     if args.logic_only:
-        if args.dense or args.stream:
+        if args.dense or args.stream or args.stack:
             parser.error('logic-only reports cannot qualify SRAM adapters')
         DIR = DIR.with_name('ics55-logic-only')
     print('Analysis scope:', scope)
@@ -86,7 +87,7 @@ def main():
     if (len(set(blocks)) != len(blocks) or not set(required_blocks) <= set(blocks) or
             set(blocks) - set(allowed)):
         raise ValueError('unexpected or incomplete ICsprout55 block list')
-    for name, required in zip(MEMORY_BLOCKS, (args.stream, args.dense)):
+    for name, required in zip(MEMORY_BLOCKS, (args.stream, args.dense, args.stack)):
         if name not in blocks:
             if required:
                 raise SystemExit(f'{name} requires a completed run with authorized macro views')

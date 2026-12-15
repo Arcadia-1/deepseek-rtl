@@ -1,5 +1,8 @@
 package ds_pkg;
     /* verilator lint_off UNUSEDPARAM */
+    // Exclusive end of linker-allocated data. Both DMA controllers reject
+    // spans entering the CPU stack, including its external overflow region.
+    localparam logic [32:0] DmaRamEnd = 33'h03e00000;
     localparam integer CacheIndexBits = 12;
     localparam integer DenseLanes = 8;
     localparam integer WeightBits = 64;
