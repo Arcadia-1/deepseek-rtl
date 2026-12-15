@@ -1,6 +1,6 @@
 # DeepSeek-V4.1-Flash-1214 text inference
 
-[Chip interface](hardware.md) · [Burst RTL](rtl/ds_soc_burst.sv) · [Firmware](fw/main.c) · [ASIC flow](flow/README.md) · [Historical reports](reports/README.md)
+[Chip interface](hardware.md) · [Burst RTL](rtl/ds_soc_burst.sv) · [Firmware](fw/main.c) · [ASIC flow](flow/README.md) · [Historical reports](https://github.com/Arcadia-1/deepseek-rtl/tree/8bd8193f26f3e21f31e2cdb7b509890cf6ed1662/full/reports)
 
 The goal is to execute all 40 decoder layers and greedy text generation on an ICsprout55 v2 subsystem. The [official checkpoint](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/tree/1589ebaad349c28fa53ee02584ff0b48c1728522) is pinned to `1589ebaad349c28fa53ee02584ff0b48c1728522`. The host tokenizes the prompt, prepares the token lookup and RoPE tables, loads the firmware and weights and decodes output IDs. PicoRV32 firmware runs the model with dense and MoE hardware. There is no online inference dependency.
 
@@ -29,6 +29,15 @@ make verify-real
 
 Run `make cpu-compare` after `make verify-real` on the shared host. It includes the pin-level test and six uninstrumented BOS block 0 runs. Cross RV32IM and RV32IMC with `DS_CACHE_MODE=word` (4 bytes), `discard` (8 bytes without store probes) and `merge` (8 bytes with probes). Each uses 16 KiB of data, the posted queue and wide MoE. Require identical 30,724 words of pre, x, y and residual state across all runs. Within each ISA require identical Lite write counts by class, Lite weight reads, bursts and beats. Merge must reduce both cycles and Lite reads relative to discard. Report the 4-byte comparison separately before selecting a default. Keep `build/cpu-compare.csv`, `build/cache-*.log` and private `build/cache-*-state.u32` snapshots. Layout and stalls can affect the totals.
 
+### Burst fault recovery and throughput
+
+On simhost, run `make burst-test` and `make burst-proof` from `full/`. Both are part of `make verify`. Run `make burst-stress` for just the seeded traffic test.
+
+- [The pin-level slave](tests/stream_stress.cpp) stalls the first address, fills all 16 read credits before returning data and assigns each burst a 30–80 cycle minimum delay. Ordered responses may wait longer behind prior bursts. Three fixed seeds exercise AR stalls, response gaps, consumer pauses, 4 KiB crossings and repeated FIFO wraps. Each accepted local byte is checked against its logical offset. Unused narrow lanes contain deliberately incorrect bytes.
+- Stop with the 32-word FIFO full, repeat with a late DECERR, and abort with the sixteenth address stalled. Early clear must leave every outstanding transfer intact. Require clean drain for a normal stop and a sticky fault for both error cases. Each recovery reads the same offsets with new data without a hardware reset.
+- The continuous 128 KiB aligned case requires at least 80% payload utilization from the first address offer through the final local transfer. Divide payload bytes by 32 times the reported cycle count. This isolates the reader and excludes real memory-controller contention, compute stalls, scale traffic and chip timing.
+- [The formal harness](tests/stream_contract.sv) leaves clear, abort, stop, mapping and response inputs unconstrained for safety checks. [The Yosys script](tests/stream_contract.ys) requires three bounded proofs, one temporal induction result and two reachable witnesses in `build/stream-proof.log`. The bounded runs check 12 steps at four and sixteen credits and seven steps for the independent first-address oracle. Induction at sixteen credits covers control, FIFO accounting, response faults and address stability. It excludes payload values, address bounds and eventual progress. The separate witnesses require credit saturation and delivery following a stalled address, abort, drain and clear.
+
 ### Partial-checkpoint tests
 
 | Target | Coverage |
@@ -50,7 +59,7 @@ After `make verify-real`, run the following from `full/` on the shared worker.
 DS_PROFILE=1 DS_BURST=1 build/venv/bin/python tests/layer0.py
 ```
 
-This replay builds a separate unstripped `profile.elf` with phase markers in progress bits 31–28. The release firmware has no markers. The simulator records cycles, percentage, Lite transactions, bursts, beats and the overlap of each phase with the global burst window in `build/layer0/phases.csv`. The simulator counts Lite reads at address acceptance and writes once both address and data have arrived. The `LITE` line and CSV split `rd_` and `wr_` by instruction fetch, stack, work data including constants, packed KV, weights and other addresses. These counts include DMA traffic and exclude cache hits. The test requires all 15 phase categories and reconciles each class with the run totals. Use the uninstrumented run for performance acceptance. The diagnostic counts include marker instructions and MMIO stalls. To profile the compact port, unset `DS_BURST` and save the previous CSV first.
+This replay builds a separate unstripped `profile.elf` with phase markers in progress bits 31–28. The release firmware has no markers. The simulator records cycles, percentage, Lite transactions, bursts, beats and the overlap of each phase with the global burst window in `build/layer0-burst-profile/phases.csv`. The simulator counts Lite reads at address acceptance and writes once both address and data have arrived. The `LITE` line and CSV split `rd_` and `wr_` by instruction fetch, stack, work data including constants, packed KV, weights and other addresses. These counts include DMA traffic and exclude cache hits. The test requires all 15 phase categories and reconciles each class with the run totals. Use the uninstrumented run for performance acceptance. The diagnostic counts include marker instructions and MMIO stalls. To profile the compact port, unset `DS_BURST`. The compact profile writes `build/layer0-axi-profile/phases.csv`. Probe and MoE images also have separate compact and burst directories. Controlled CPU and residual comparisons (`DS_CACHE_MODE` / `DS_MIX_MODE`) share `build/layer0`. The raw range cache, audit images and standalone reference remain shared.
 
 ## Full checkpoint on a large worker
 
@@ -65,7 +74,7 @@ make build/burst/Vds_soc_burst
 (cd .. && DS_PROFILE=1 DS_LOGITS=129280 full/build/burst/Vds_soc_burst /data/ds1214/image)
 ```
 
-If the validated raw files already exist in `/data/ds1214/raw`, omit the fetch step. The image command requires a fresh destination and emits RAM segments, `axi.json`, `map.cfg`, `axi.txt` and `memory.txt`. It references the original shard paths. Run built simulators from the repository root to resolve coefficient ROMs. Use `DS_LIMIT` for a cycle budget. A timeout is a failure. `DS_PROFILE` logs cumulative traffic and cycle counters on progress changes. `DS_LOGITS=129280` exports release logits on each accepted token to `image/logits.f32`.
+If the validated raw files already exist in `/data/ds1214/raw`, omit the fetch step. The image command requires a fresh destination and emits RAM segments, `axi.json`, `map.cfg`, `axi.txt` and `memory.txt`. It references the original shard paths. The full simulation builds bind the repository root when compiling the coefficient ROMs. Rebuild if the checkout moves. Use `DS_LIMIT` for a cycle budget. A timeout is a failure. `DS_PROFILE` logs cumulative traffic and cycle counters on progress changes. `DS_LOGITS=129280` exports release logits on each accepted token to `image/logits.f32`.
 
 For a one-shot run from `full/`, the following wrapper builds the simulator and creates a temporary image. Use a persistent image for trace collection.
 

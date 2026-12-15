@@ -13,14 +13,21 @@ from image import segments,header
 from physical import layout,program
 from checkpoint import REV,stimulus,fetch
 
-work=ROOT/'build/axi-moe'
+work=ROOT/'build'/('burst-moe' if os.getenv('DS_BURST') else 'axi-moe')
+oracle=ROOT.parent/'build/rtl-output.bf16'
+metrics=ROOT.parent/'build/metrics.json'
+if not oracle.is_file() or not metrics.is_file():
+    raise RuntimeError('run make checkpoint at the repository root in this clean checkout first')
+evidence=json.loads(metrics.read_text())
+if (evidence['revision']!=REV or evidence['rows']!=5120 or evidence['mismatches_to_bit_model'] or
+        hashlib.sha256(oracle.read_bytes()).hexdigest()!=evidence['bf16_sha256']):
+    raise ValueError('standalone reference is inconsistent with its checkpoint metrics')
 work.mkdir(exist_ok=True)
 _,base,_,name,_=list(layout())[2]
 h,t=header(ROOT/'build/headers'/name)
-items=json.loads((ROOT.parent/'reports/checkpoint-sha256.json').read_text())
+items=json.loads((ROOT.parent/'tests/fixtures/checkpoint-sha256.json').read_text())
 lines=['R 67108864 ../audit/tensors.bin','R 88080384 x.bin','R 92274688 ../audit/prompt.bin']
 # Fetch uses the same cache and fixed revision as make checkpoint.
-os.chdir(ROOT.parent)
 payload_bytes=0
 for key,sha in items.items():
     a,b=t[key]['data_offsets']
@@ -44,11 +51,9 @@ p.check_returncode()
 got=np.array([int(s.split()[1]) for s in p.stdout.splitlines()],dtype='<u2')
 if got.shape!=(5120,):
     raise ValueError('expected exactly 5120 MoE outputs')
-np.testing.assert_array_equal(got,np.fromfile(ROOT.parent/'reports/rtl-output.bf16','<u2'))
-if os.getenv('DS_CURRENT_ORACLE'):
-    np.testing.assert_array_equal(got,np.fromfile(ROOT.parent/'build/rtl-output.bf16','<u2'))
-    print('PASS comparison with the current standalone checkpoint replay')
-print('PASS AXI MoE, 5120 outputs matched historical BF16 reference, SHA256',hashlib.sha256(got.tobytes()).hexdigest())
+np.testing.assert_array_equal(got,np.fromfile(oracle,'<u2'))
+print('PASS AXI MoE, 5120 outputs matched the current standalone BF16 replay, SHA256',
+      evidence['bf16_sha256'])
 if os.getenv('DS_BURST'):
     # Report useful matrix bytes separately from padded AXI transactions.
     # Missing performance targets must remain visible after functional success.

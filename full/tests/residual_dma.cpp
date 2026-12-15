@@ -375,6 +375,6 @@ int main(){
     b.reset();b.run(64,true);
     b.dot_tests();b.value_tests();b.t.final();
     std::cout<<"PASS attention value DMA, 1..640 slots, FP32 order, stalls, bounds and recovery\n";
-    std::cout<<"PASS ordered BF16 dots 32..20480, line reuse, alias, reset and faults\\n";
+    std::cout<<"PASS ordered BF16 dots 32..20480, line reuse, alias, reset and faults\n";
     std::cout<<"PASS residual DMA 32/64/5120 columns, stalls, in-place updates, reset and faults\n";
 }

@@ -13,8 +13,31 @@ static int halt_test(){
     for(int i=0;i<6;i++)tick();
     t.rst_n=1;tick();
     // Reconfigure and boot after each soft clear, including a return to fault.
-    struct Case { uint32_t instruction, status; };
-    const Case cases[] = {
+    // x1 is the control base. Encode the RV32 I/S immediates directly
+    // from word indices. A successful capability probe stops with x3.
+    const auto load=[](unsigned port){ return (port<<22) | 0x0000a183u; };
+    const auto store=[](unsigned port,unsigned src=0,unsigned width=2){
+        const unsigned offset=port*4;
+        return ((offset>>5)<<25) | (src<<20) | (1u<<15) | (width<<12) |
+               ((offset&31u)<<7) | 0x23u;
+    };
+    constexpr uint32_t access_fault=0x126;
+#ifdef DS_BURST
+    constexpr bool wide=true;
+#else
+    constexpr bool wide=false;
+#endif
+#ifdef DS_PREFILL_TEST
+    constexpr bool tile=true;
+#else
+    constexpr bool tile=false;
+#endif
+    struct Case {
+        uint32_t instruction, status;
+        bool report=false;
+        uint32_t setup=0x13, setup2=0x13;
+    };
+    std::vector<Case> cases = {
 #ifdef DS_STACK_TEST
         {0x03ffe1b7,0},     // write a nonzero private word and stop
         {0x03ffe1b7,0},     // check the same address after soft clear
@@ -25,24 +48,57 @@ static int halt_test(){
         {0x000201b7,0x303}, // DECERR on the last dot line
         {0x000201b7,0x123}, // dirty final high word after soft clear
         {0x000201b7,0},     // same program, clean restart and exact result
-        {0x0a00aa23,0x123}, // sw x0,180(x1)  zero-size ordered dot
-        {0x0a008a23,0x123}, // sb x0,180(x1)  partial dot command
-        {0x0a00a823,0x123}, // sw x0,176(x1)  zero-size residual transform
-        {0x0a008223,0x123}, // sb x0,164(x1)  partial coefficient
-        {0x0a00a023,0x121}, // sw x0,160(x1)  projection without descriptors
-        {0x0a008023,0x121}, // sb x0,160(x1)  partial doorbell
+        {store(45),0x123},  // zero-size ordered dot
+        {store(44),0x123},  // zero-size residual transform
+        {store(40),0x121},  // projection without descriptors
+        {load(45),0,true},  // dot result clears on restart
 #endif
         {0x00002183,0x303}, // lw x3,0(x0)   return DECERR after progress
-        {0x0040a183,0},     // lw x3,4(x1)   read token port, stop with x3
-        {0x0000aa23,0x120}, // sw x0,20(x1)  zero-size dense
-        {0x0200a223,0x101}, // sw x0,36(x1)  zero-size MoE
-        {0x0200a423,0x101}, // sw x0,40(x1)  push before command
-        {0x0200a623,0x101}, // sw x0,44(x1)  gate DMA before command
-        {0x0200aa23,0x101}, // sw x0,52(x1)  expert DMA before command
-        {0x0000a423,0},     // sw x0,8(x1)   clean stop
-        {0x0000aa23,0x120}
+        {store(5),0x120},   // zero-size dense
+        {store(9),0x101},   // zero-size MoE
+        {store(10),0x101},  // push before command
+        {store(11),0x101},  // gate DMA before command
+        {store(13),0x101},  // expert DMA before command
+        {load(8),access_fault}, {load(12),access_fault}, {load(14),access_fault},
+        {store(65,2),access_fault},  // former token alias at +0x104
+        {store(66),access_fault},    // former stop alias at +0x108
+        {load(79),access_fault},     // former status alias at +0x13c
+        {store(1,2),access_fault,false,0x600000b7}, // high bit of alias range
+        {store(0,2),access_fault,false,0x800000b7}, // scalar weight store
+        {0x00408067,access_fault},   // jalr x0,4(x1) fetch from readable MMIO
+        // Start H=F=32, then try to start again before providing X.
+        {store(9,3),access_fault,false,0x10100193,store(9,3)}
     };
-    for(const auto &test : cases){
+    // Exercise every illegal direction and both partial store widths.
+    // This pin-level oracle is independent of the RTL package decoder.
+    for(unsigned p=0;p<64;p++){
+        bool readable=p==1 || p==8 || p==12 || p==14 || p==15 || p==31 ||
+                      p==40 || p==41 || (tile && p==45) || p==46;
+        bool writable=(p<=30 && p!=8 && p!=12 && p!=14 && p!=15) ||
+                      (wide && p==31) || (tile && p>=32 && p<=45);
+        if(!readable)cases.push_back({load(p),access_fault});
+        if(!writable || p==31)cases.push_back({store(p,2),access_fault});
+        uint32_t partial=tile && p>=32 && p<=45 ? (p<=40 ? 0x121u : 0x123u) : access_fault;
+        cases.push_back({store(p,2,0),partial});
+        cases.push_back({store(p,2,1),partial});
+    }
+    cases.push_back({load(1),0,true});
+    cases.push_back({load(15),0,true});
+    cases.push_back({load(31),wide?1u:0u,true});
+    cases.push_back({load(40),tile?4u:0u,true});
+    cases.push_back({load(41),tile?20u:0u,true});
+    cases.push_back({load(46),tile?20480u:0u,true});
+    // Start a valid native operation, then issue an impossible transfer
+    // while the only producer of its inputs is the blocked CPU.
+    for(auto op : {load(12), load(14), store(11), store(13), store(28),
+                   store(29), store(31), store(1,2), store(2)}){
+        cases.push_back({op,access_fault,false,0x10100193,store(9,3)});
+    }
+    // An explicit software error still has to reach the host.
+    cases.push_back({store(2,2),42,false,0x10100193,store(9,3)});
+    cases.push_back({store(2),0});
+    cases.push_back({store(5),0x120});
+    const auto exercise=[&](const Case &test){
         const uint8_t map[]={1,8,0,0,0,0,0,0,0,0,32};
         for(auto byte:map){
             if(!t.cfg_ready)throw std::runtime_error("configuration unavailable");
@@ -53,27 +109,27 @@ static int halt_test(){
             // Two C.NOPs bracket three unaligned RV32 instructions.
             // ADDI crosses the 8-byte line boundary at PC = 0x10006.
             0x00b70001,0x01134000,0xa62302a0,0x00010020,
-            test.instruction,
-            test.instruction==0x0040a183 ? 0x0030a423u : 0x00202023u,0x0020a223,0x0000006f,0x00000013,0x00000013
+            test.setup,test.setup2,test.instruction,
+            test.report ? store(2,3) : 0x00202023u,store(1,2),0x0000006f,0x00000013,0x00000013
         };
         const bool dot=test.instruction==0x000201b7;
         const bool values=test.instruction==0x000301b7;
         const uint32_t weighted[]={
             code[0],code[1],code[2],code[3],
-            0x000301b7,0x0a30a423,   // list at 0x30000
-            0x000401b7,0x0a30a623,   // destination at 0x40000
+            0x000301b7,store(42,3),  // list at 0x30000
+            0x000401b7,store(43,3),  // destination at 0x40000
             0x000601b7,0x02018193,   // x3 = (1 << 18) | (1 << 17) | 32
-            0x0a30a823,              // sw x3,176(x1)
+            store(44,3),
             0x00202023,0x0020a223,0x0000006f
         };
         const uint32_t square[]={
             code[0],code[1],code[2],code[3],
             0x000201b7,              // lui x3,0x20
-            0x0a30a423,0x0a30a623,   // sw x3,168(x1) and 172(x1)
-            0x02000193,0x0a30aa23,   // li x3,32 and sw x3,180(x1)
-            0x0b40a183,              // lw x3,180(x1)
+            store(42,3),store(43,3),
+            0x02000193,store(45,3),  // li x3,32 and launch
+            load(45),
             0x42a00237,0x0041c1b3,   // xor with bits(16 * (1^2 + 2^2))
-            0x0030a423,              // stop with x3
+            store(2,3),
             0x00202023,0x0020a223,0x0000006f,0x00000013,0x00000013
         };
         const bool stack=test.instruction==0x03ffe1b7;
@@ -140,8 +196,20 @@ static int halt_test(){
         t.fault_clear=1;tick();t.fault_clear=0;tick();
         if(t.halted || t.fault_irq || t.status || !t.cfg_ready || t.progress)
             throw std::runtime_error("soft clear failed");
+    };
+    for(const auto &test : cases){
+        try {
+            exercise(test);
+        } catch(const std::exception &e){
+            std::ostringstream detail;
+            detail<<e.what()<<std::hex<<" (instruction 0x"<<test.instruction
+                  <<", expected 0x"<<test.status<<", status 0x"<<t.status
+                  <<", progress 0x"<<t.progress<<")";
+            throw std::runtime_error(detail.str());
+        }
     }
     t.final();
-    std::cout<<"PASS halt: dense and MoE rejection, idle push/DMA, stop(0), restart, 256 quiet cycles each\n";
+    std::cout<<"PASS halt: "<<cases.size()<<" cases, MMIO access, dense and MoE rejection, "
+             <<"stop(0), restart, 256 quiet cycles each\n";
     return 0;
 }
