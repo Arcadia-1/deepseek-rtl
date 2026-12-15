@@ -6,8 +6,12 @@ SIM = build/obj/Vds_soc
 AXI = build/axi/Vds_soc_axi
 VL = --x-initial unique --x-assign unique -Wno-TIMESCALEMOD -Wno-PINMISSING -Wno-DECLFILENAME
 SIM_FLAGS = $(VL) -DDS_CHECK_SRAM '-DDS_ROM_ROOT="$(abspath ..)"'
-.PHONY: all env lint smoke synth chip axi-synth bridge-test audit probe axi-probe index-test tp-test boot-test
+.PHONY: all env lint smoke synth chip axi-synth bridge-test audit probe axi-probe index-test tp-test boot-test clean contract-check
 all: chip index-test packed-test smoke
+clean:
+	rm -rf build
+contract-check:
+	$(PYTHON) spec/check_contract.py
 chip: lint build/release.elf cache-test cache-proof store-test dense-test bridge-test bridge-proof
 .PHONY: bridge-proof cache-proof
 cache-proof: | build
@@ -24,9 +28,10 @@ env: | build
 	uv pip install --python $(PYTHON) -r requirements.txt
 lint: | build
 	$(PYTHON) ../scripts/make_rom.py --check
+	$(PYTHON) spec/check_contract.py
 	$(PYTHON) deploy/physical.py --check
 	$(PYTHON) tests/physical_test.py
-	verilator --lint-only $(VL) --top-module ds_soc_axi $(RTL)
+	verilator --lint-only -Wall $(VL) tests/picorv32.vlt --top-module ds_soc_axi $(RTL)
 	verilator --lint-only -Wall --top-module ds_cpu_cache $(MEM) rtl/ds_cpu_cache.sv
 	verilator --lint-only -Wall "-GLine64=1'b1" --top-module ds_cpu_cache $(MEM) rtl/ds_cpu_cache.sv
 	verilator --lint-only -Wall --top-module ds_dense $(MEM) rtl/ds_dense.sv
@@ -138,7 +143,7 @@ burst-synth: | build
 style:
 	verible-verilog-lint --ruleset=none --rules=always-comb,always-ff-non-blocking,case-missing-default,explicit-parameter-storage-type,forbid-defparam,generate-label,module-filename,no-tabs,no-trailing-spaces ../rtl/*.sv rtl/*.sv
 	verilator -Wall --lint-only --top-module ds_axi_stream $(MEM) rtl/ds_axi_stream.sv
-	verilator --lint-only $(VL) --top-module ds_soc_burst $(RTL)
+	verilator --lint-only -Wall $(VL) tests/picorv32.vlt --top-module ds_soc_burst $(RTL)
 .PHONY: toolchain
 toolchain: | build
 	$(PYTHON) flow/versions.py
@@ -241,7 +246,7 @@ prefill-window: prefill-window-build
 projection-real: $(PREFILL) $(BURST) build/probe.elf build/projection-serial.elf build/projection-tiled.elf audit
 	DS_BURST=1 $(PYTHON) tests/probe.py --axi --projection
 prefill-structural: | build
-	verilator --lint-only $(VL) "-GPrefill=1'b1" --top-module ds_soc_burst $(RTL)
+	verilator --lint-only -Wall $(VL) tests/picorv32.vlt "-GPrefill=1'b1" --top-module ds_soc_burst $(RTL)
 	sed -e 's/^hierarchy /chparam -set Prefill 1 ds_soc_burst; hierarchy /' -e 's@build/hierarchy.json@build/prefill-hierarchy.json@' flow/structural.ys >build/prefill.ys
 	cd .. && yosys -ql full/build/prefill-structural.log full/build/prefill.ys
 	grep 'Found 0 SCCs' build/prefill-structural.log

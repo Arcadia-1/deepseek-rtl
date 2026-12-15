@@ -62,6 +62,7 @@ jobs:
           PY="$PWD/full/build/venv/bin/python"
           "$PY" scripts/make_rom.py
           git diff --exit-code -- rtl/silu.hex rtl/gate.hex
+          "$PY" full/spec/check_contract.py
           "$PY" full/deploy/physical.py --check
           "$PY" full/tests/physical_test.py
           make -C full quality-test

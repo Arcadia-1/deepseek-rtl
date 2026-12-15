@@ -45,6 +45,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--prefill', action='store_true')
     parser.add_argument('--stack', action='store_true', help='audit the tiled top with private stack SRAM')
+    parser.add_argument('--check', action='store_true', help='validate inventory without writing build CSV')
     args = parser.parse_args()
     prefill = args.prefill or args.stack
     prefix = 'stack-' if args.stack else 'prefill-' if prefill else ''
@@ -87,10 +88,11 @@ if __name__ == '__main__':
         rows.sort(key=lambda r: r['instance'])
     actual = [{k: str(v) for k,v in r.items()} for r in rows]
     output = BUILD/(prefix+'memories.csv')
-    with output.open('w') as f:
-        writer = csv.DictWriter(f, fieldnames=rows[0], lineterminator='\n')
-        writer.writeheader()
-        writer.writerows(rows)
+    if not args.check:
+        with output.open('w') as f:
+            writer = csv.DictWriter(f, fieldnames=rows[0], lineterminator='\n')
+            writer.writeheader()
+            writer.writerows(rows)
     if actual != expected:
         raise ValueError(f'hierarchy differs from required inventory, inspect {output}')
     for kind in ('ds_sram_dp', 'ds_sram_sp', 'ds_rf', 'ds_rom'):
