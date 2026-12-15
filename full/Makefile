@@ -255,10 +255,13 @@ MIX_RTL = ../rtl/ds_pkg.sv rtl/ds_mix_round.sv rtl/ds_mix_mac.sv
 .PHONY: residual-test residual-real residual-profile
 build/mix-mac/Vds_mix_mac: $(MIX_RTL) tests/mix_mac.cpp | build
 	verilator -Wall --cc --exe --build -j 4 -O3 -CFLAGS "-ffp-contract=off -fno-fast-math" --top-module ds_mix_mac -Mdir build/mix-mac $(MIX_RTL) "$(CURDIR)/tests/mix_mac.cpp"
-build/residual/Vds_residual_dma: $(MIX_RTL) rtl/ds_residual_dma.sv tests/residual_dma.cpp | build
-	verilator -Wall --cc --exe --build -j 4 -O3 -CFLAGS "-ffp-contract=off -fno-fast-math" --top-module ds_residual_dma -Mdir build/residual $(MIX_RTL) rtl/ds_residual_dma.sv "$(CURDIR)/tests/residual_dma.cpp"
-residual-test: build/mix-mac/Vds_mix_mac build/residual/Vds_residual_dma
+build/normalize/Vds_value_normalize: rtl/ds_value_normalize.sv tests/value_normalize.cpp | build
+	verilator -Wall --cc --exe --build -j 4 -O3 -CFLAGS "-ffp-contract=off -fno-fast-math" --top-module ds_value_normalize -Mdir build/normalize rtl/ds_value_normalize.sv "$(CURDIR)/tests/value_normalize.cpp"
+build/residual/Vds_residual_dma: $(MIX_RTL) rtl/ds_value_normalize.sv rtl/ds_residual_dma.sv tests/residual_dma.cpp | build
+	verilator -Wall --cc --exe --build -j 4 -O3 -CFLAGS "-ffp-contract=off -fno-fast-math" --top-module ds_residual_dma -Mdir build/residual $(MIX_RTL) rtl/ds_value_normalize.sv rtl/ds_residual_dma.sv "$(CURDIR)/tests/residual_dma.cpp"
+residual-test: build/mix-mac/Vds_mix_mac build/normalize/Vds_value_normalize build/residual/Vds_residual_dma
 	build/mix-mac/Vds_mix_mac
+	build/normalize/Vds_value_normalize
 	build/residual/Vds_residual_dma
 residual-real: $(PREFILL) build/residual.elf build/symbols.elf audit
 	$(PYTHON) tests/residual_real.py
@@ -293,13 +296,17 @@ stack-real: $(STACK) $(PREFILL) build/prefill.elf build/prefill-symbols.elf audi
 	$(PYTHON) tests/residual_real.py --stack
 stack-profile: $(STACK) $(PREFILL) build/prefill-profile.elf audit
 	$(PYTHON) tests/residual_real.py --stack --profile
-.PHONY: values-soc-test values-real values-profile
+.PHONY: values-soc-test values-real values-profile normalize-real normalize-profile
 values-soc-test: $(STACK) $(PREFILL)
 	$(PYTHON) tests/value_soc.py
 values-real: $(STACK) build/prefill.elf build/prefill-symbols.elf build/prefill-dot.elf build/prefill-dot-symbols.elf audit
 	$(PYTHON) tests/residual_real.py --values
 values-profile: $(STACK) build/prefill-profile.elf build/prefill-dot-profile.elf audit
 	$(PYTHON) tests/residual_real.py --values --profile
+normalize-real: $(STACK) build/prefill.elf build/prefill-symbols.elf build/prefill-raw.elf build/prefill-raw-symbols.elf audit
+	$(PYTHON) tests/residual_real.py --normalize
+normalize-profile: $(STACK) build/prefill-profile.elf build/prefill-raw-profile.elf audit
+	$(PYTHON) tests/residual_real.py --normalize --profile
 stack-structural: | build
 	sed -e 's/^hierarchy /chparam -set Prefill 1 -set StackRam 1 ds_soc_burst; hierarchy /' -e 's@build/hierarchy.json@build/stack-hierarchy.json@' flow/structural.ys >build/stack.ys
 	cd .. && yosys -ql full/build/stack-structural.log full/build/stack.ys

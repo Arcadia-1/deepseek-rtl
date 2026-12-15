@@ -22,7 +22,8 @@ module ds_residual_dma (
     typedef enum logic [4:0] {
         Idle, Check, Fetch, Issue, Collect, Store, Failed,
         DotCheck, DotA, DotB, DotIssue, DotWait,
-        ValueCheck, Descriptor, SourceCheck, ValueRead, Upper, ValueDrain, LoadSum, WriteSum
+        ValueCheck, Descriptor, SourceCheck, ValueRead, Upper, ValueDrain,
+        NormRead, NormStart, NormWait, LoadSum, WriteSum
     } state_t;
     state_t state;
     logic [31:0] coeff[0:19];
@@ -57,11 +58,15 @@ module ds_residual_dma (
     // probability. Retire a whole slot before reading the next descriptor.
     logic [9:0] slots, slot_index;
     logic [8:0] column, retired;
-    logic value_issue;
+    logic value_issue, normalize;
+    logic [31:0] denominator;
+    wire norm_valid, norm_fault;
+    wire [15:0] normalized;
     wire [32:0] list_end = {1'b0,streams}+{20'd0,slots,3'b0};
     wire [32:0] source_end = {1'b0,cursor}+{15'd0,stride};
     wire [31:0] descriptor_addr = streams+{19'd0,slot_index,3'b0};
-    wire bad_list = bad_pointers || streams[2] || count!=0 ||
+    wire bad_list = bad_pointers || streams[2] || count!={4'd0,normalize} ||
+                    (normalize && (coeff[0]<32'h3f800000 || coeff[0]>32'h44204000)) ||
                     list_end>ds_pkg::DmaRamEnd ||
                     ({1'b0,streams}<vector_end && {1'b0,vector_ptr}<list_end);
     wire bad_source = cursor<32'h10000 || |cursor[1:0] || source_end>ds_pkg::DmaRamEnd ||
@@ -73,12 +78,19 @@ module ds_residual_dma (
     wire bad_value = |value_word[15:0] || (&value_word[30:23]);
     wire retire_value = (feeding || state==ValueDrain) && valid;
     wire last_sum = {1'b0,retired}+10'd1 == stride[11:2];
-    assign sum_re = rst_n && active && (state==LoadSum ||
+    wire read_retired = state==LoadSum || state==NormRead;
+    assign sum_re = rst_n && active && (read_retired ||
                     (take_value && !bad_value && slot_index!=0));
-    assign sum_ra = state==LoadSum ? retired : column;
-    assign sum_we = rst_n && active && retire_value && !arithmetic_fault;
+    assign sum_ra = read_retired ? retired : column;
+    assign sum_we = rst_n && active && ((retire_value && !arithmetic_fault) ||
+                    (state==NormWait && norm_valid && !norm_fault));
     assign sum_wa = retired;
-    assign sum_wdata = result;
+    assign sum_wdata = state==NormWait ? {normalized,16'd0} : result;
+    ds_value_normalize normalizer (
+        .clk(clk), .rst_n(rst_n), .active(active), .start(state==NormStart),
+        .numerator(sum_rdata), .denominator(denominator),
+        .valid(norm_valid), .fault(norm_fault), .result(normalized)
+    );
     wire [15:0] rounded = result[31:16] +
         {15'd0,result[15] && (result[16] || (|result[14:0]))};
     // Up to four consecutive issues, all retired in order before the next
@@ -135,7 +147,8 @@ module ds_residual_dma (
                             remaining <= arg[15:0];
                             if (arg[17]) begin
                                 slots <= arg[27:18];
-                                if (|arg[31:28] || arg[16] || arg[27:18]==0 || arg[27:18]>640 ||
+                                normalize <= arg[28];
+                                if (|arg[31:29] || arg[16] || arg[27:18]==0 || arg[27:18]>640 ||
                                     arg[15:0]==0 || arg[15:0]>512 || |arg[4:0]) state <= Failed;
                                 else state <= ValueCheck;
                             end else if (|arg[31:17] || arg[15:0]==0 || arg[15:0]>5120 || |arg[4:0])
@@ -155,6 +168,9 @@ module ds_residual_dma (
                     if (bad_list) state <= Failed;
                     else begin
                         programmed <= 0;
+                        count <= 0;
+                        // Descriptor reads replace coeff[0] with the slot weight.
+                        if (normalize) denominator <= coeff[0];
                         coefficient <= 0;
                         slot_index <= 0;
                         state <= Descriptor;
@@ -194,13 +210,26 @@ module ds_residual_dma (
                     if (slot_index+1'b1==slots) begin
                         retired <= 0;
                         cursor <= vector_ptr;
-                        state <= LoadSum;
+                        state <= normalize ? NormRead : LoadSum;
                     end else begin
                         slot_index <= slot_index+1'b1;
                         state <= Descriptor;
                     end
                 end
-                // No external write until every multiply and add has retired.
+                // Reuse the partial sums in place. Even a rounding overflow
+                // in the last column must precede the first external write.
+                NormRead: state <= NormStart;
+                NormStart: state <= NormWait;
+                NormWait: if (norm_valid) begin
+                    if (norm_fault) state <= Failed;
+                    else if (last_sum) begin
+                        retired <= 0;
+                        state <= LoadSum;
+                    end else begin
+                        retired <= retired+1'b1;
+                        state <= NormRead;
+                    end
+                end
                 LoadSum: state <= WriteSum;
                 WriteSum: if (ram_ready) begin
                     if (last_sum) state <= Idle;

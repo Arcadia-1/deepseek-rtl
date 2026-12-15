@@ -43,15 +43,16 @@ def match(reference,candidate):
     for key in ('beats','bursts'):
         if first[key]!=second[key]:raise ValueError(f'unexpected change in {key}')
 
-def compare_values(profile):
-    baseline=run('stack-dot',profile)
+def compare_values(profile,normalize):
+    control='stack-raw' if normalize else 'stack-dot'
+    baseline=run(control,profile)
     candidate=run('stack',profile)
     match(baseline,candidate)
     a,b=baseline[1],candidate[1]
     for key in ('cycles','reads','writes','rd_stack','wr_stack','rd_work','wr_work','beats','bursts'):
-        print(key,'CPU values',a[key],'DMA values',b[key])
-    if b['rd_stack']>a['rd_stack'] or b['wr_stack']>a['wr_stack']:
-        raise ValueError('value offload increased external stack traffic')
+        print(key,control,a[key],'stack',b[key])
+    if any(row[k] for row in (a,b) for k in ('rd_stack','wr_stack')):
+        raise ValueError('unexpected external stack traffic with private stack')
     if not profile:
         print('Block-0 cycle goal met',b['cycles']<=30000000)
         print('Block-0 write goal met',b['writes']<=313641)
@@ -100,10 +101,11 @@ if __name__=='__main__':
     mode.add_argument('--integrated',action='store_true')
     mode.add_argument('--stack',action='store_true')
     mode.add_argument('--values',action='store_true')
+    mode.add_argument('--normalize',action='store_true')
     args=parser.parse_args()
     profile=args.profile
-    if args.values:
-        compare_values(profile)
+    if args.values or args.normalize:
+        compare_values(profile,args.normalize)
         sys.exit(0)
     if args.stack:
         compare_stack(profile)

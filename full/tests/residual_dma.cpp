@@ -187,7 +187,8 @@ struct Bench {
     void launch_values(unsigned n,unsigned slots,unsigned src=list,unsigned dst=v){
         reg(2,src);reg(3,dst);reg(4,command(n,slots));
     }
-    void values(unsigned n,unsigned slots,bool stall){
+    static constexpr uint32_t normalize=1u<<28;
+    void values(unsigned n,unsigned slots,bool stall,uint32_t denominator=0){
         // Revisit and reorder three source vectors. Both alignments occur,
         // with invalid data on either side of each live span.
         std::fill(mem.begin(),mem.end(),0x7fc0ffffu);
@@ -217,7 +218,9 @@ struct Bench {
             }
         }
         sum_reads=sum_writes=0;
-        launch_values(n,slots);
+        if(denominator)reg(1,denominator);
+        launch_values(n|(denominator?normalize:0),slots);
+        unsigned transfers=n*(slots+bool(denominator));
         unsigned got=0,writes=0,cycles=0;
         bool held=false;
         uint64_t held_addr=0;
@@ -231,10 +234,11 @@ struct Bench {
             if(t.ram_valid){
                 held_addr=t.ram_addr;held_data=t.ram_wdata;held_mask=t.ram_strb;
                 if(t.ram_strb){
-                    require(got==reads.size() && sum_writes==slots*n &&
+                    require(got==reads.size() && sum_writes==transfers &&
                             writes<n && t.ram_strb==15 && t.ram_addr==v+4*writes,
                             "premature or misplaced value write");
-                    require(t.ram_wdata==bits(expected[writes]),"value sum mismatch");
+                    uint32_t want=denominator?bf(expected[writes]/value(denominator)):bits(expected[writes]);
+                    require(t.ram_wdata==want,"value sum mismatch");
                     if(t.ram_ready)writes++;
                 }else{
                     require(got<reads.size() && t.ram_addr==reads[got],"extra or misplaced value read");
@@ -246,29 +250,40 @@ struct Bench {
             tick();
         }
         t.ram_ready=0;
-        require(!held && writes==n && sum_reads==n*slots && sum_writes==n*slots,
+        require(!held && writes==n && sum_reads==transfers && sum_writes==transfers,
                 "value traffic mismatch");
-        if(!stall)require(cycles<=slots*(n+20)+2*n+4,"lost streaming throughput");
+        if(!stall)require(cycles<=slots*(n+20)+2*n+4+(denominator?13*n:0),"lost streaming throughput");
     }
-    void bad_values(uint32_t address,uint32_t prob,uint32_t last,bool interrupt=false){
+    void bad_values(uint32_t address,uint32_t prob,uint32_t last,bool interrupt=false,bool norm=false){
         reset();
         std::fill(mem.begin(),mem.end(),bits(1.f));
         mem[list/4]=r;mem[list/4+1]=bits(1.f);
         mem[list/4+2]=address;mem[list/4+3]=prob;
         // Overflow is possible only on the second addition.
-        if(last==0x7f7f0000u)mem[r/4+31]=last;
+        if(last==0x7f7f0000u)mem[r/4+31]=norm?0x7b000000u:last;
         mem[0x13000/4+31]=last;
-        launch_values(32,2);
+        // 2^119 + max BF16 is finite as FP32 but ties up to BF16 infinity.
+        sum_reads=sum_writes=0;
+        if(norm)reg(1,bits(1.f));
+        launch_values(32|(norm?normalize:0),2);
         t.ram_ready=1;
-        for(unsigned i=0;i<300 && !t.fault;i++){
+        for(unsigned i=0;i<800 && !t.fault;i++){
             require(!t.ram_strb,"external write before fault");
             if(t.ram_valid){
                 unsigned k=(t.ram_addr&~7ULL)/4;
                 t.ram_rdata=uint64_t(mem.at(k+1))<<32|mem.at(k);
             }
-            if(interrupt && i==24){reset();return;}
+            if(interrupt && (norm?sum_writes==80:i==24)){
+                if(norm)for(int j=0;j<5;j++){
+                    require(!t.ram_valid && !t.fault,"unexpected transfer during normalization");
+                    tick();
+                }
+                reset();return;
+            }
             tick();
         }
+        require(!interrupt && t.fault,"missed fault or reset window");
+        if(norm)require(sum_writes==95 && sum_reads==64,"wrong final-column overflow point");
         check_bad();
     }
     void value_tests(){
@@ -276,6 +291,20 @@ struct Bench {
         partial.fill(0x7fc00000);
         values(32,1,false);values(32,3,true);
         values(512,129,false);values(512,640,true);
+        values(32,1,false,0x3f800000);
+        values(32,3,true,0x3fa34567);
+        values(512,129,false,bits(129.5f));
+        values(512,640,true,bits(641.f));
+        launch_values(normalize|32,1);check_bad(); // fresh pointers, stale denominator
+        for(auto d:{0u,0xbf800000u,0x3f7fffffu,0x44204001u,0x7f800000u,0x7fc00000u}){
+            reset();reg(1,d);launch_values(normalize|32,1);check_bad();
+        }
+        reset();reg(1,bits(1.f));reg(1,bits(1.f));launch_values(normalize|32,1);check_bad();
+        reset();reg(1,bits(1.f));launch_values(normalize|0x20000020,1);check_bad();
+        bad_values(0x13000,bits(1.f),0x7f7f0000u,false,true);
+        bad_values(0x13000,bits(1.f),bits(1.f),true,true);
+        values(32,2,false,0x3f800001); // overwrite a partially normalized SRAM
+        values(32,1,true);
         reg(4,command(32,1));check_bad();
         for(unsigned n:{0u,31u,33u,544u,0x10020u,0x10000020u}){
             reset();launch_values(n,1);check_bad();
@@ -374,7 +403,7 @@ int main(){
     for(int i=0;i<7;i++)b.tick();
     b.reset();b.run(64,true);
     b.dot_tests();b.value_tests();b.t.final();
-    std::cout<<"PASS attention value DMA, 1..640 slots, FP32 order, stalls, bounds and recovery\n";
+    std::cout<<"PASS attention value DMA, 1..640 slots, raw and normalized, late overflow, stalls and recovery\n";
     std::cout<<"PASS ordered BF16 dots 32..20480, line reuse, alias, reset and faults\n";
     std::cout<<"PASS residual DMA 32/64/5120 columns, stalls, in-place updates, reset and faults\n";
 }
