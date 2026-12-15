@@ -17,7 +17,7 @@ START = (
     0x400000b7,  # lui x1,0x40000
     0x80000237,  # lui x4,0x80000
     0x20000193, store(3, 1, 0),       # page 512
-    0x10000193, store(3, 1, 17*4),    # base 0 high half
+    store(0, 1, 16*4), 0x10000193, store(3, 1, 17*4),  # both halves of base 0
     0x02000193, store(3, 1, 6*4),     # K = 32
     0x010001b7, 0x00118193, store(3, 1, 7*4),  # BF16, one row
     0x000042b7,  # x5 = 0x4000
@@ -38,7 +38,7 @@ CASES = {
 }
 
 
-def execute(path, bus, code, name, expected, fault):
+def execute(path, bus, code, name, expected, fault, writes=0):
     (path/'code.bin').write_bytes(struct.pack(f'<{len(code)}I', *code))
     top = 'Vds_soc_axi' if bus == 'axi' else 'Vds_soc_burst'
     env = {k: v for k, v in os.environ.items() if not k.startswith('DS_')}
@@ -46,7 +46,7 @@ def execute(path, bus, code, name, expected, fault):
     result = subprocess.run([ROOT/'build'/bus/top, path], cwd=ROOT.parent,
                             env=env, text=True, capture_output=True)
     tokens = [int(v) for v in re.findall(r'^TOKEN (\d+)$', result.stdout, re.M)]
-    summary = f'writes=0 tokens={len(expected)} halted=1 status={fault} trap=0'
+    summary = f'writes={writes} tokens={len(expected)} halted=1 status={fault} trap=0'
     if (result.returncode != int(bool(fault)) or summary not in result.stderr or
             tokens != expected or 'DECERR' in result.stderr):
         raise ValueError(f'{bus} {name}\n{result.stdout}\n{result.stderr}')

@@ -7,7 +7,8 @@ package ds_pkg;
     localparam integer DenseLanes = 8;
     localparam integer WeightBits = 64;
     localparam logic [5:0] TokenPort = 1, HaltPort = 2, DensePush = 4, DenseStart = 5,
-        DenseResult = 8, MoeStart = 9, MoePush = 10, GateStart = 11,
+        DenseWidth = 6, DenseShape = 7, DenseResult = 8,
+        MoeStart = 9, MoePush = 10, GateStart = 11,
         ExpertId = 12, ExpertStart = 13, MoeResult = 14, EngineStatus = 15,
         FirstBase = 16, LastBase = 27, GateHigh = 28, GateScale = 29, GateTable = 31,
         ProjectionSrc = 32, ProjectionLaunch = 40,

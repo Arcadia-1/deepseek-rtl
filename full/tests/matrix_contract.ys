@@ -1,0 +1,7 @@
+read_verilog -sv -formal ../rtl/ds_pkg.sv rtl/ds_moe_mmio.sv tests/matrix_contract.sv
+prep -top matrix_contract -flatten
+chformal -lower
+memory_map
+opt_clean
+sat -verify -prove-asserts -seq 16
+sat -seq 16 -set-at 16 exercised 1 -show exercised -show port -show accept -show store

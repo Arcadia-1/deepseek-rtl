@@ -105,12 +105,17 @@ layer0: $(AXI) build/symbols.elf audit
 BURST = build/burst/Vds_soc_burst
 $(BURST): $(RTL) $(ROM) sim/axi.cpp sim/layer_trace.hpp tests/halt.hpp | build
 	verilator --cc --exe --build -j 4 -O3 $(SIM_FLAGS) -CFLAGS -DDS_BURST --top-module ds_soc_burst -Mdir build/burst $(RTL) "$(CURDIR)/sim/axi.cpp" >build/burst-cc.log 2>&1 || { tail -25 build/burst-cc.log; exit 1; }
-.PHONY: halt-test mmio-test moe-mmio-test
+.PHONY: halt-test mmio-test moe-mmio-test matrix-proof
+matrix-proof: | build
+	yosys -ql build/matrix-proof.log tests/matrix_contract.ys
+	@test "$$(grep -Fc 'SAT proof finished - no model found: SUCCESS!' build/matrix-proof.log)" -eq 1
+	@test "$$(grep -Fc 'SAT solving finished - model found:' build/matrix-proof.log)" -eq 1
 moe-mmio-test: | build
 	iverilog -g2012 -s moe_mmio_test -o build/moe-mmio ../rtl/ds_pkg.sv rtl/ds_moe_mmio.sv tests/moe_mmio.sv
 	vvp build/moe-mmio
-mmio-test: moe-mmio-test halt-test
+mmio-test: moe-mmio-test matrix-proof halt-test
 	$(PYTHON) tests/mmio_soc.py
+	$(PYTHON) tests/matrix_soc.py axi burst
 halt-test: $(AXI) $(BURST)
 	iverilog -g2012 -s host_output_test -o build/host-output rtl/ds_host_output.sv tests/host_output.sv
 	vvp build/host-output
@@ -232,6 +237,7 @@ projection-test: | build
 .PHONY: prefill-build prefill-window-build
 prefill-build: residual-test fp8-block-test projection-test $(PREFILL) build/small.elf build/small-prefill.elf build/prefill.elf build/small-symbols.elf build/small-prefill-symbols.elf
 	cd .. && full/$(PREFILL) --halt-test
+	$(PYTHON) tests/matrix_soc.py prefill
 prefill-test: prefill-build
 	$(PYTHON) tests/prefill.py
 .PHONY: projection-real prefill-window
@@ -289,6 +295,7 @@ stack-proof: | build
 stack-build: stack-test stack-proof prefill-build $(STACK)
 	cd .. && full/$(STACK) --halt-test
 	$(PYTHON) tests/stack_soc.py
+	$(PYTHON) tests/matrix_soc.py stack
 stack-real: $(STACK) $(PREFILL) build/prefill.elf build/prefill-symbols.elf audit
 	$(PYTHON) tests/residual_real.py --stack
 stack-profile: $(STACK) $(PREFILL) build/prefill-profile.elf audit

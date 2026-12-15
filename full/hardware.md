@@ -66,6 +66,16 @@ Registers 1–3 write token, halt code and progress. Registers 4–8 push dense 
 
 Register 9 encodes H/32 in bits 7–0, F/32 in bits 15–8 and host gate bypass in bit 16. Use 1–160 hidden blocks and 1–72 FFN blocks. Invalid dimensions or writing 10, 11 or 13 while the MoE engine is idle halt the SoC with 0x101. The standalone engine still reports a rejected command through done and error bit 0.
 
+### Matrix setup and reuse
+
+The dense, projection and MoE engines share the physical pointer registers. Before **each** dense or projection launch, write K (6), rows and format (7), and both halves of the weight address (16 and 17). FP8 and all tiled projections also require both halves of the scale address (18 and 19). A zero half must be written explicitly. Reads of capacity registers leave setup intact. Only accepted writes count. The [firmware](fw/main.c) and [tile driver](fw/projection.h) already program these fields for each command.
+
+Both launch types consume the entire setup. Reset, MoE start, the last MoE input, a gate launch, an expert ID read and an expert launch also discard pending matrix fields. Finish any CPU-pushed vector with a dense launch before using projection DMA. The shared vector bank must be empty when the projection starts.
+
+An incomplete dense launch halts with 0x120. An incomplete projection or a projection mixed with CPU pushes halts with 0x121 before reading its first activation. A second launch while a dense row is outstanding still reports 0x126. Follow the fault recovery procedure before retry. The guard checks that fields were supplied. Software remains responsible for the tensor identity, address contents and correspondence between the requested shape and the weights.
+
+On simhost, `make -C full mmio-test` includes a [16-step bounded check](tests/matrix_contract.sv) of matrix programming with the MoE engine idle. Require a reachable dense launch, projection launch and rejected stale retry in that order. The directed controller test also switches MoE ownership. The [RV32 tests](tests/matrix_soc.py) omit each field at boot and after a valid command, compare exact FP32 results and count transactions on both AXI channels. Run `make -C full stack-build` for the additional tiled and private-stack cases.
+
 ### MoE transfer order
 
 The [MMIO controller](rtl/ds_moe_mmio.sv) advances on accepted CPU transactions. It permits backpressure while a transfer can complete without another CPU command. A request that requires the blocked CPU to supply missing data first halts with 0x126.
