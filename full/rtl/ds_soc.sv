@@ -72,7 +72,8 @@ module ds_soc #(
     wire [34:0] tile_addr;
     wire [31:0] tile_wdata;
     wire [3:0] tile_strb;
-    wire active = rst_n && !halted && !trap && !reject && !tile_fault;
+    wire mix_fault;
+    wire active = rst_n && !halted && !trap && !reject && !tile_fault && !mix_fault;
     wire cpu_owns = active && !tile_busy;
     localparam bit Wide = DenseLanes == 32;
     localparam bit HaveTile = Prefill && Line64 && Wide;
@@ -182,21 +183,41 @@ module ds_soc #(
     );
 
     if (HaveTile) begin : prefill
+        wire proj_busy, proj_valid, mix_busy, mix_valid;
+        wire [34:0] proj_addr, mix_addr;
+        wire [31:0] proj_wdata, mix_wdata;
+        wire [3:0] proj_strb, mix_strb;
+        // Doorbells are CPU writes and cannot retire during either DMA.
+        // Both writers use the same per-response cache invalidation path.
+        assign tile_busy = proj_busy || mix_busy;
+        assign tile_valid = mix_busy ? mix_valid : proj_valid;
+        assign tile_addr = mix_busy ? mix_addr : proj_addr;
+        assign tile_wdata = mix_busy ? mix_wdata : proj_wdata;
+        assign tile_strb = mix_busy ? mix_strb : proj_strb;
+        ds_residual_dma residual (
+            .clk(clk), .rst_n(rst_n), .active(active),
+            .write_reg(wr && free_bus && port>=41 && port<=44),
+            .full_word(&cpu_strb), .reg_id(port[2:0]), .arg(cpu_wdata),
+            .busy(mix_busy), .fault(mix_fault), .ram_valid(mix_valid),
+            .ram_addr(mix_addr), .ram_wdata(mix_wdata), .ram_strb(mix_strb),
+            .ram_ready(ram_ready), .ram_rdata(ram_rdata)
+        );
         ds_projection_dma controller (
             .clk(clk), .rst_n(rst_n), .active(active),
             .configure(wr && free_bus && !partial_tile && port[5:3] == 3'b100),
             .launch(wr && free_bus && !partial_tile && port == 40),
             .slot(port[2:0]), .arg(cpu_wdata), .width_k(dense_width),
             .nrows(dense_rows), .fmt(fmt), .weights(base[0]), .scales(base[1]),
-            .busy(tile_busy), .fault(tile_fault),
-            .ram_valid(tile_valid), .ram_addr(tile_addr), .ram_wdata(tile_wdata),
-            .ram_strb(tile_strb), .ram_ready(ram_ready), .ram_rdata(ram_rdata),
+            .busy(proj_busy), .fault(tile_fault),
+            .ram_valid(proj_valid), .ram_addr(proj_addr), .ram_wdata(proj_wdata),
+            .ram_strb(proj_strb), .ram_ready(ram_ready), .ram_rdata(ram_rdata),
             .push(tile_push), .start(tile_start), .consume(tile_consume), .x(tile_x),
             .master_busy(dbusy), .master_valid(dvalid), .master_fault(dfault),
             .master_request(dreq), .master_result(dense_result),
             .ready(weight_ready), .data(weight_data)
         );
     end else begin : no_prefill
+        assign mix_fault = 0;
         assign tile_busy = 0;
         assign tile_fault = 0;
         assign tile_push = 0;
@@ -322,6 +343,7 @@ module ds_soc #(
     end
     assign ack = cpu_owns && ((io && io_ready) || scalar_ack || mem_ack);
     assign cpu_rdata=cpu_addr[31] ? scalar_data : !io ? mem_data :
+        port==41 ? (HaveTile ? 32'd20 : 32'd0) :
         port==40 ? (HaveTile ? 32'd4 : 32'd0) :
         port==ds_pkg::TokenPort ? 32'd0 :
         port==31 ? {31'd0,Wide} :
@@ -356,6 +378,9 @@ module ds_soc #(
         end else if (halted) begin
             // Preserve the original completion reason until soft or hard reset.
             halted <= 1;
+        end else if (mix_fault) begin
+            halted <= 1;
+            status <= 32'h123;
         end else if (tile_fault || partial_tile) begin
             halted <= 1;
             status <= 32'h121;

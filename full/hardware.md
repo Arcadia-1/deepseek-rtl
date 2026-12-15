@@ -65,6 +65,21 @@ The [activation quantizer](rtl/ds_fp8_block.sv) alternates between two groups of
 
 The CPU drains posted stores before launch. During the command only the projection controller owns RAM. The ordinary dense engine supplies a single matrix and scale request stream to all active engines. Each output group is retained until all writes complete. Every committed write invalidates the corresponding CPU cache row. Release the CPU after the final response. Invalid descriptors, nonzero input padding, nonfinite operands, reconstruction overflow and lockstep failures halt the projection controller with 0x121. Unsupported firmware stops with 0x122. Reset and restore RAM before retrying a failed command. In tiled mode progress identifies the first position in the group and the current layer. Only the reduced `DS_LONG_WINDOW` diagnostic firmware also reports the individual query position during sparse retrieval. Progress bits 31–30 mark entry (2) and exit (1). Bits 27–8 carry the position and bits 7–0 the layer.
 
+## Residual transform
+
+The `Prefill=1` burst configuration shares its RAM ownership and cache invalidation path between the projection and [residual controllers](rtl/ds_residual_dma.sv). Firmware uses a single doorbell per transform. Read register 41 to check for capacity 20 before any launch. Firmware stops with 0x124 if unavailable. All register writes must be full words.
+
+| Register | Write operation |
+|---|---|
+| 41 | Append one finite FP32 coefficient. Supply four pre coefficients for collapse or four post coefficients followed by the 4 × 4 mixing matrix in input-major order for expansion. |
+| 42 | Base address of the four consecutive H-element residual streams |
+| 43 | Base address of H elements for the collapse output or expansion input |
+| 44 | Launch with H in bits 15–0, expansion in bit 16 and all other bits zero |
+
+Use disjoint word-aligned buffers wholly within [0x10000, 0x4000000). Each element holds BF16 in its high half with the low half clear. H must be a multiple of 32 from 32 through 5,120. The CPU drains older stores before launch, waits for the last write response and invalidates each written cache row. A successful command consumes the two pointers and the coefficient list.
+
+For each column, collapse starts from positive zero and adds the four weighted residuals in stream order. Expansion seeds four accumulators with the corresponding post coefficient times the sublayer output. Each old residual then contributes to all four outputs before the first in-place write. The [pipeline](rtl/ds_mix_mac.sv) uses a 24 × 8 significand multiply, separate binary32 rounding of product and sum, gradual underflow, and ties to even. Round each final sum to BF16 once. Nonfinite data, nonzero padding, arithmetic overflow, malformed commands and out-of-range spans stop the core with 0x123. Restore working RAM before retrying because earlier columns can already have committed.
+
 ## Arithmetic and schedule
 
 1. Load 5,120 BF16 embedding values into four residual streams with initial pre weights [1,0,0,0]. Layers 1 and 14 hash 2/3/4-grams, retrieve 24 Engram vectors and add their gated contributions.

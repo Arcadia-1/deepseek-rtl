@@ -33,6 +33,13 @@ word_control=os.getenv('DS_WORD_CONTROL')=='1'
 if (im_control or word_control) and (profile or not os.getenv('DS_BURST')):
     raise ValueError('CPU controls require uninstrumented burst hardware')
 executable=ROOT/'build'/('profile.elf' if profile else 'im-control.elf' if im_control else 'release.elf')
+mix_mode=os.getenv('DS_MIX_MODE','')
+if mix_mode:
+    if mix_mode not in ('cpu','dma') or not os.getenv('DS_BURST') or im_control or word_control:
+        raise ValueError('residual controls require the same burst hardware and ISA')
+    if mix_mode=='dma':
+        executable=ROOT/'build'/('residual-profile.elf' if profile else 'residual.elf')
+diagnostic=profile or im_control or mix_mode=='dma'
 hashes=json.loads((ROOT/'tests/layer0-ranges.json').read_text())
 regions={tuple(map(int,key.split('-'))):root/key for key in hashes}
 _,base,_,name,_=list(layout())[2]
@@ -61,7 +68,7 @@ def prepare():
     assert struct.unpack_from('<I',(audit/'prompt.bin').read_bytes(),12)[0]==0
     lines=[f'R {addr} ../audit/{file}' for file,addr in ram.items()]
     for file,addr,data in segments(executable):
-        if profile or im_control:
+        if diagnostic:
             (root/file).write_bytes(data)
             lines.append(f'R {addr} {file}')
         else:
@@ -82,8 +89,8 @@ def prepare():
 def symbols():
     # Require identical load segments before using a separate, unstripped
     # symbol table. The diagnostic ELF carries its own symbols.
-    elf=executable if profile or im_control else ROOT/'build/symbols.elf'
-    if not (profile or im_control) and list(segments(elf))!=list(segments(executable)):
+    elf=executable if diagnostic else ROOT/'build/symbols.elf'
+    if not diagnostic and list(segments(elf))!=list(segments(executable)):
         raise ValueError('symbol ELF differs from release')
     d=elf.read_bytes()
     offset=struct.unpack_from('<I',d,32)[0]
@@ -214,7 +221,17 @@ def compare(table):
     fixed,chosen=moe(actual_x,True)
     assert sorted(ids)==sorted(chosen)
     np.testing.assert_array_equal(fixed,actual_y)
-    kind='instrumented' if profile else 'release'
+    if mix_mode:
+        # Use this ELF's own symbol addresses. Linker layouts can differ.
+        with (root/f'{mix_mode}-state.u32').open('wb') as f:
+            for key in ('pre','x','y','residual'):
+                addr,size=table[key]
+                with (root/'state.bin').open('rb') as ram:
+                    ram.seek(addr)
+                    data=ram.read(size)
+                if len(data)!=size:raise ValueError(f'truncated {key}')
+                f.write(data)
+    kind='instrumented' if profile else 'uninstrumented'
     print(f'PASS full-width BOS block 0, {kind} ELF, 5120/5120 FFN values match the fixed specification at observed input')
 
 def check_profile(log):
@@ -240,12 +257,13 @@ def check_profile(log):
 
 if __name__=='__main__':
     if profile:
-        subprocess.run(['make','PYTHON='+sys.executable,'build/profile.elf'],cwd=ROOT,check=True)
+        subprocess.run(['make','PYTHON='+sys.executable,str(executable.relative_to(ROOT))],cwd=ROOT,check=True)
         (root/'phases.csv').unlink(missing_ok=True)
     prepare()
     table=symbols()
     (root/'state.bin').unlink(missing_ok=True)
     binary='build/burst-word/Vds_soc_burst' if word_control else 'build/burst/Vds_soc_burst'
+    if mix_mode:binary='build/prefill/Vds_soc_burst'
     print('Simulator',binary if os.getenv('DS_BURST') else 'compact','firmware',executable.name,flush=True)
     result=subprocess.run([ROOT/(binary if os.getenv('DS_BURST') else 'build/axi/Vds_soc_axi'),root,'--capture-layer0'],cwd=ROOT.parent,
                           stderr=subprocess.PIPE if profile else None,text=True,
