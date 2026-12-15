@@ -37,7 +37,7 @@ module ds_soc_axi #(
     input logic m_axi_rvalid,
     output logic m_axi_rready
 );
-    wire ram_valid, ram_ready, weight_valid, weight_ready;
+    wire ram_valid, ram_instr, ram_ready, weight_valid, weight_ready;
     wire [34:0] ram_addr;
     wire [31:0] ram_wdata;
     wire [63:0] ram_rdata;
@@ -102,6 +102,7 @@ module ds_soc_axi #(
         .ram_valid(ram_valid),
         .ram_ready(ram_ready),
         .ram_addr(ram_addr),
+        .ram_instr(ram_instr),
         .ram_wdata(ram_wdata),
         .ram_strb(ram_strb),
         .ram_rdata(ram_rdata),
@@ -121,6 +122,7 @@ module ds_soc_axi #(
         .ram_valid(ram_valid && issue),
         .ram_ready(ram_ready),
         .ram_addr(ram_addr),
+        .ram_instr(ram_instr),
         .ram_wdata(ram_wdata),
         .ram_strb(ram_strb),
         .ram_rdata(ram_rdata),

@@ -45,7 +45,7 @@ add_memory_block() {
 report_flag=
 if [ "$mode" = logic-only ]; then
     echo 'LOGIC ONLY: SRAM and register-file arcs excluded. No macro qualification.'
-    sources="full/rtl/ds_dense.sv full/rtl/ds_axi_stream.sv full/rtl/ds_wide_dma.sv"
+    sources="full/rtl/ds_dense.sv full/rtl/ds_axi_stream.sv full/rtl/ds_wide_dma.sv full/rtl/ds_cpu_cache.sv"
     report_flag=--logic-only
 else
     add_memory_block ds_axi_stream "${DS_STREAM_MACROS:-}" ds_sram_dp DS_STREAM_MACROS
@@ -59,6 +59,7 @@ for src in $sources; do
     config=
     if [ "$mode" = logic-only ]; then
         if [ "$top" = ds_dense ]; then config="chparam -set Lanes 32 ds_dense"; fi
+        if [ "$top" = ds_cpu_cache ]; then config="chparam -set Line64 1 ds_cpu_cache"; fi
         yosys -ql "$d/$top.elab" -p "
             read_verilog -sv rtl/ds_pkg.sv rtl/ds_sram_sp.sv rtl/ds_sram_dp.sv rtl/ds_rf.sv $src
             $config

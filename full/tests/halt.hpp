@@ -62,6 +62,8 @@ static int halt_test(){
             bool read=t.m_axi_arvalid && t.m_axi_arready;
             bool consumed=t.m_axi_rvalid && t.m_axi_rready;
             auto address=t.m_axi_araddr;
+            if(read && t.m_axi_arprot!=(address==0 ? 0 : 4))
+                throw std::runtime_error("instruction or data read hint");
             tick();
             if(consumed)t.m_axi_rvalid=t.m_axi_rresp=0;
             if(read && test.status==0x303 && address==0){

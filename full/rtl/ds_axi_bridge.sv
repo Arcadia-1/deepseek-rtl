@@ -9,7 +9,7 @@ module ds_axi_bridge (
     input logic [39:0] base,
     input logic [39:0] length,
     output logic quiescent,
-    input logic ram_valid,
+    input logic ram_valid, ram_instr,
     output logic ram_ready,
     input logic [34:0] ram_addr,
     input logic [31:0] ram_wdata,
@@ -79,7 +79,6 @@ module ds_axi_bridge (
     assign ram_rdata = value;
     assign m_axi_araddr = addr;
     assign m_axi_awaddr = addr;
-    assign m_axi_arprot = 3'b000;
     assign m_axi_awprot = 3'b000;
     assign m_axi_arvalid = state == AR;
     assign m_axi_rready = state == RX;
@@ -101,6 +100,7 @@ module ds_axi_bridge (
             need_high <= 0;
             count <= 0;
             logical_addr <= 0;
+            m_axi_arprot <= 0;
             m_axi_wstrb <= 0;
             m_axi_wdata <= 0;
         end else
@@ -108,6 +108,7 @@ module ds_axi_bridge (
                 IDLE:
                 if (!stop_issue && (ram_valid || weight_valid)) begin
                     weight <= choose_weight;
+                    m_axi_arprot <= {!choose_weight && ram_instr,2'b00};
                     second <= 0;
                     if (choose_weight) begin
                         offset <= weight_addr[2:0];

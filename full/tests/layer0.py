@@ -29,17 +29,20 @@ root=ROOT/'build/layer0'
 audit=ROOT/'build/audit'
 profile=os.getenv('DS_PROFILE')=='1'
 im_control=os.getenv('DS_IM_CONTROL')=='1'
-word_control=os.getenv('DS_WORD_CONTROL')=='1'
-if (im_control or word_control) and (profile or not os.getenv('DS_BURST')):
+cache_mode=os.getenv('DS_CACHE_MODE','')
+if cache_mode not in ('','word','discard','merge'):
+    raise ValueError('unknown cache control')
+if (im_control or cache_mode) and (profile or not os.getenv('DS_BURST')):
     raise ValueError('CPU controls require uninstrumented burst hardware')
 executable=ROOT/'build'/('profile.elf' if profile else 'im-control.elf' if im_control else 'release.elf')
 mix_mode=os.getenv('DS_MIX_MODE','')
 if mix_mode:
-    if mix_mode not in ('cpu','dma') or not os.getenv('DS_BURST') or im_control or word_control:
+    if mix_mode not in ('cpu','dma') or not os.getenv('DS_BURST') or im_control or cache_mode:
         raise ValueError('residual controls require the same burst hardware and ISA')
     if mix_mode=='dma':
         executable=ROOT/'build'/('residual-profile.elf' if profile else 'residual.elf')
 diagnostic=profile or im_control or mix_mode=='dma'
+snapshot_tag=mix_mode or cache_mode
 hashes=json.loads((ROOT/'tests/layer0-ranges.json').read_text())
 regions={tuple(map(int,key.split('-'))):root/key for key in hashes}
 _,base,_,name,_=list(layout())[2]
@@ -221,9 +224,9 @@ def compare(table):
     fixed,chosen=moe(actual_x,True)
     assert sorted(ids)==sorted(chosen)
     np.testing.assert_array_equal(fixed,actual_y)
-    if mix_mode:
+    if snapshot_tag:
         # Use this ELF's own symbol addresses. Linker layouts can differ.
-        with (root/f'{mix_mode}-state.u32').open('wb') as f:
+        with (root/f'{snapshot_tag}-state.u32').open('wb') as f:
             for key in ('pre','x','y','residual'):
                 addr,size=table[key]
                 with (root/'state.bin').open('rb') as ram:
@@ -243,9 +246,15 @@ def check_profile(log):
         raise ValueError('missing or duplicate block-0 phase markers')
     totals={}
     for line in log.splitlines():
-        if line.startswith(('AXI cycles=', 'Burst latency=')):
+        if line.startswith(('AXI cycles=', 'Burst latency=', 'LITE ')):
             totals.update((k,int(v)) for k,v in re.findall(r'(\w+)=(\d+)',line))
-    for field in ('cycles','reads','writes','bursts','beats','bus_window'):
+    kinds=('fetch','stack','work','kv','weight','other')
+    fields=[f'{op}_{kind}' for op in ('rd','wr') for kind in kinds]
+    for row in rows:
+        for op,total in [('rd','reads'),('wr','writes')]:
+            if sum(int(row[f'{op}_{k}']) for k in kinds)!=int(row[total]):
+                raise ValueError(f"unclassified {total} in {row['phase']}")
+    for field in ('cycles','reads','writes','bursts','beats','bus_window',*fields):
         value=sum(int(row[field]) for row in rows)
         actual=totals.get(field)
         if not os.getenv('DS_BURST') and field in ('bursts','beats','bus_window'):
@@ -262,7 +271,8 @@ if __name__=='__main__':
     prepare()
     table=symbols()
     (root/'state.bin').unlink(missing_ok=True)
-    binary='build/burst-word/Vds_soc_burst' if word_control else 'build/burst/Vds_soc_burst'
+    directory={'word':'burst-word','discard':'burst-discard'}.get(cache_mode,'burst')
+    binary=f'build/{directory}/Vds_soc_burst'
     if mix_mode:binary='build/prefill/Vds_soc_burst'
     print('Simulator',binary if os.getenv('DS_BURST') else 'compact','firmware',executable.name,flush=True)
     result=subprocess.run([ROOT/(binary if os.getenv('DS_BURST') else 'build/axi/Vds_soc_axi'),root,'--capture-layer0'],cwd=ROOT.parent,

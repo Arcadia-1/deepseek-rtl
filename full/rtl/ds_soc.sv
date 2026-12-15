@@ -5,12 +5,13 @@
 module ds_soc #(
     parameter bit Prefill = 0,
     parameter bit Line64 = 0,
+    parameter bit ProbeStores = 1,
     parameter integer CacheBits  = ds_pkg::CacheIndexBits,
     parameter integer DenseLanes = ds_pkg::DenseLanes
 ) (
     input logic clk,
     input logic rst_n,
-    output logic ram_valid,
+    output logic ram_valid, ram_instr,
     input logic ram_ready,
     output logic [34:0] ram_addr,
     output logic [31:0] ram_wdata,
@@ -30,7 +31,7 @@ module ds_soc #(
     output logic [31:0] progress,
     output logic trap
 );
-    wire cpu_valid, ack, look_read, mem_ack;
+    wire cpu_valid, cpu_instr, ack, look_read, look_write, mem_ack;
     wire [31:0] look_addr, mem_data;
     wire [31:0] cpu_addr, cpu_wdata, cpu_rdata;
     wire [3:0] cpu_strb;
@@ -49,12 +50,14 @@ module ds_soc #(
         .resetn(rst_n),
         .trap(trap),
         .mem_valid(cpu_valid),
+        .mem_instr(cpu_instr),
         .mem_ready(ack),
         .mem_addr(cpu_addr),
         .mem_wdata(cpu_wdata),
         .mem_wstrb(cpu_strb),
         .mem_rdata(cpu_rdata),
         .mem_la_read(look_read),
+        .mem_la_write(look_write),
         .mem_la_addr(look_addr),
         .irq(32'b0),
         .pcpi_wr(1'b0),
@@ -75,6 +78,9 @@ module ds_soc #(
     wire mix_fault;
     wire active = rst_n && !halted && !trap && !reject && !tile_fault && !mix_fault;
     wire cpu_owns = active && !tile_busy;
+    // The RAM bridge samples this hint only for the selected read. Posted
+    // writes can drain during instruction fetch. DMA reads are always data.
+    assign ram_instr = cpu_owns && cpu_instr && !(|ram_strb);
     localparam bit Wide = DenseLanes == 32;
     localparam bit HaveTile = Prefill && Line64 && Wide;
     localparam integer ScaleBits = Wide ? 16 : 8;
@@ -97,6 +103,7 @@ module ds_soc #(
         .invalidate(tile_busy && tile_valid && ram_ready && (|tile_strb)),
         .invalidate_index(tile_addr[CacheBits+1:2]),
         .look_read(cpu_owns && look_read),
+        .look_store(cpu_owns && Line64 && ProbeStores && look_write && look_addr[31:30]==0),
         .look_index(look_addr[CacheBits+1:2]),
         .cpu_valid(cpu_owns && cpu_valid && cpu_addr[31:30] == 0),
         .physical_word(physical[34:2]),

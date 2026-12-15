@@ -1,0 +1,8 @@
+read_verilog -sv -formal ../rtl/ds_pkg.sv ../rtl/ds_sram_sp.sv rtl/ds_cpu_cache.sv tests/cache_contract.sv
+prep -top cache_contract -flatten
+async2sync
+chformal -lower
+memory_map
+opt_clean
+sat -verify -prove-asserts -set-assumes -seq 14
+sat -set-assumes -seq 14 -set-at 14 exercised 1 -show exercised
