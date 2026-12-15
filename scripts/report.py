@@ -4,8 +4,10 @@ import json
 from pathlib import Path
 import re
 
+ROOT = Path(__file__).resolve().parents[1]
+
 def read(name):
-    return Path('build',name).read_text()
+    return (ROOT/'build'/name).read_text()
 
 m=json.loads(read('metrics.json'))
 a=m['bf16_vs_math']
@@ -21,7 +23,7 @@ cycles=int(re.search(r'cycles=(\d+)',read('full.log')).group(1))
 fields=dict(cycles=f'{cycles:,}', matched=f"{a['equal']:,}", rel=f"{100*a['rel_l2']:.4f}%",
             maximum=str(a['max_abs']), data=json.dumps(data,separators=(',',':')),
             ids=' → '.join(str(i) for i in m['ids'][:-1]))
-html=Path('scripts/report.html').read_text()
+html=(ROOT/'scripts/report.html').read_text()
 for k,v in fields.items():
     html=html.replace('@'+k+'@',v)
-Path('build/verification.html').write_text(html)
+(ROOT/'build/verification.html').write_text(html)

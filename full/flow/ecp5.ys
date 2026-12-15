@@ -1,7 +1,0 @@
-read_verilog -sv full/vendor/picorv32.v
-read_verilog -sv rtl/ds_pkg.sv rtl/ds_sram_dp.sv rtl/ds_rom.sv rtl/ds_bf_round.sv rtl/ds_chip.sv rtl/ds_dot8.sv rtl/ds_moe.sv rtl/ds_quant.sv rtl/ds_swiglu.sv full/rtl/ds_dense.sv full/rtl/ds_stream_dma.sv full/rtl/ds_cpu_cache.sv full/rtl/ds_soc.sv
-read_verilog -sv full/rtl/ds_weight_map.sv full/rtl/ds_axi_bridge.sv full/rtl/ds_soc_axi.sv
-hierarchy -simcheck -top ds_soc_axi
-synth_ecp5 -top ds_soc_axi -json full/build/ecp5/chip.json
-check -assert
-stat

@@ -49,7 +49,7 @@ def main():
     check_hex_match(errors, 'full/rtl/ds_soc.sv', r"\.PROGADDR_RESET\(32'h([0-9a-fA-F_]+)\)", 'PROGADDR_RESET', mem['progaddr_reset'])
     check_hex_match(errors, 'full/rtl/ds_soc.sv', r"\.STACKADDR\(32'h([0-9a-fA-F_]+)\)", 'STACKADDR', mem['stackaddr'])
     check_hex_match(errors, 'full/rtl/ds_soc.sv', r"else if \(mix_fault\)[\s\S]{0,80}?status\s*<=\s*32'h([0-9a-fA-F_]+)", 'residual_fault', status['residual_fault'])
-    check_hex_match(errors, 'full/rtl/ds_soc.sv', r"else if \(tile_fault \|\| partial_tile\)[\s\S]{0,80}?status\s*<=\s*32'h([0-9a-fA-F_]+)", 'prefill_fault', status['prefill_fault'])
+    check_hex_match(errors, 'full/rtl/ds_soc.sv', r"else if \(tile_fault\)[\s\S]{0,80}?status\s*<=\s*32'h([0-9a-fA-F_]+)", 'prefill_fault', status['prefill_fault'])
     check_hex_match(errors, 'full/rtl/ds_soc.sv', r"else if \(reject\)[\s\S]{0,280}?status\s*<=\s*32'h([0-9a-fA-F_]+)", 'dense_fault', status['dense_fault'])
     check_hex_match(errors, 'full/rtl/ds_soc.sv', r"else if \(reject_moe\)[\s\S]{0,80}?status\s*<=\s*32'h([0-9a-fA-F_]+)", 'moe_fault', status['moe_fault'])
 

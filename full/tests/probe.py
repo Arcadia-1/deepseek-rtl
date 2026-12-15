@@ -16,7 +16,8 @@ axi='--axi' in sys.argv
 physical={i:p for i,p,_,_,_ in layout()}
 rows=[]
 
-work=ROOT/('build/axi-probe' if axi else 'build/probe')
+backend='burst' if os.getenv('DS_BURST') else 'axi'
+work=ROOT/'build'/(backend+'-probe' if axi else 'probe')
 work.mkdir(exist_ok=True,parents=True)
 if axi:program(work)
 mem=[]

@@ -1,3 +1,0 @@
-pos=0 layer=0 cycles=6 reads=0
-cycles=12372758 reads=835840 layers=1 tokens=11520 halt=1 status=0 trap=0
-PASS BOS -> RMSNorm -> dynamic E4M3 -> 1280x5120 wq_a rms_relative_l2= 0.0002289792464580387 quantized_mismatches= 0 projection_relative_l2= 0.0 FP32_equal= 1280

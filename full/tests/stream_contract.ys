@@ -1,10 +1,13 @@
+# Keep the short-credit case to exercise stalls early in the bounded walk.
 read_verilog -sv -formal ../rtl/ds_sram_dp.sv rtl/ds_axi_stream.sv tests/stream_contract.sv
+chparam -set Outstanding 4 stream_contract
 prep -top stream_contract -flatten
 async2sync
 chformal -lower
 memory_map
-opt_clean
+opt
 sat -verify -prove-asserts -seq 12
+
 design -reset
 read_verilog -sv -formal ../rtl/ds_sram_dp.sv rtl/ds_axi_stream.sv tests/stream_bounds.sv
 prep -top stream_bounds -flatten
@@ -13,3 +16,28 @@ chformal -lower
 memory_map
 opt
 sat -verify -prove-asserts -seq 7
+
+# Production depth. Keep address geometry in the bounded checks above
+# and below. Induction covers only control and FIFO accounting.
+design -reset
+read_verilog -sv -formal ../rtl/ds_sram_dp.sv rtl/ds_axi_stream.sv tests/stream_contract.sv
+chparam -set CheckBounds 0 stream_contract
+prep -top stream_contract -flatten
+async2sync
+chformal -lower
+memory_map
+opt
+sat -verify -tempinduct -maxsteps 6 -prove-asserts
+
+design -reset
+read_verilog -sv -formal ../rtl/ds_sram_dp.sv rtl/ds_axi_stream.sv tests/stream_contract.sv
+prep -top stream_contract -flatten
+async2sync
+chformal -lower
+memory_map
+opt
+sat -verify -prove-asserts -seq 12
+# Reach the full credit limit without returning data. Then independently
+# find a stalled AR, abort, delayed RLAST, clear and new local delivery.
+sat -verify -seq 23 -set request 1 -set wide 1 -set bytes 16384 -set offset 0 -set mapped 1 -set arready 1 -set rvalid 0 -set stop_issue 0 -set abort_stream 0 -set clear 0 -set-at 23 saturated 1 -show saturated -show in_flight
+sat -verify -seq 16 -set-at 16 recovered 1 -show recovered -show phase
